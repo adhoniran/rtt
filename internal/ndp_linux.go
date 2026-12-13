@@ -95,6 +95,9 @@ func (p *linuxNDPProber) Probe(ctx context.Context, target netip.Addr, timeout t
 	deadline := started.Add(timeout)
 	hardware, waitErr := waitLinuxNDPNotification(ctx, netlinkFD, p.iface.Index, target, deadline)
 	if waitErr != nil {
+		if errors.Is(waitErr, errNDPNeighborEvidenceUncorrelated) {
+			return uncorrelatedNDPResult(hardware)
+		}
 		if errors.Is(waitErr, os.ErrDeadlineExceeded) {
 			return linuxNDPTimeoutResult(ctx, p.iface.Index, target, waitErr, func(ctx context.Context, interfaceIndex int, target netip.Addr) (net.HardwareAddr, error) {
 				return linuxNDPNeighborCacheAddress(ctx, interfaceIndex, target)
@@ -185,12 +188,12 @@ func waitLinuxNDPNotification(ctx context.Context, fd, interfaceIndex int, targe
 			return nil, fmt.Errorf("parse neighbor update: %w", err)
 		}
 		for _, message := range messages {
-			hardware, matched, err := parseLinuxNDPNotification(message, interfaceIndex, target)
+			hardware, _, err := parseLinuxNDPNotification(message, interfaceIndex, target)
 			if err != nil {
+				if errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+					return hardware, err
+				}
 				return nil, err
-			}
-			if matched {
-				return hardware, nil
 			}
 		}
 	}
@@ -294,7 +297,11 @@ func parseLinuxNDPNotification(message syscall.NetlinkMessage, interfaceIndex in
 	if binary.NativeEndian.Uint16(message.Data[8:10]) != unix.NUD_REACHABLE {
 		return nil, false, nil
 	}
-	return parseLinuxNeighbor(message, interfaceIndex, target, unix.AF_INET6)
+	hardware, matched, err := parseLinuxNeighbor(message, interfaceIndex, target, unix.AF_INET6)
+	if err != nil || !matched {
+		return hardware, matched, err
+	}
+	return hardware, true, errNDPNeighborEvidenceUncorrelated
 }
 
 func parseLinuxNeighbor(message syscall.NetlinkMessage, interfaceIndex int, target netip.Addr, family uint8) (net.HardwareAddr, bool, error) {

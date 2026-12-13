@@ -150,7 +150,7 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 		case event.Protocol == "NDP" && event.Outcome == "response unconfirmed" && event.CacheEntry:
 			symbol = "C"
 			mark = color.New(color.FgBlue)
-		case event.Protocol == "NDP" && event.Outcome == "response unconfirmed":
+		case event.Protocol == "NDP" && isUnconfirmedNDPOutcome(event.Outcome):
 			symbol = "?"
 			mark = color.New(color.FgYellow)
 		case event.Err != nil:
@@ -184,6 +184,13 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 			}
 		}
 		line += " (no fresh NDP confirmation before timeout; reachability unknown)"
+	case "neighbor evidence unconfirmed":
+		if event.MAC != "" {
+			line += fmt.Sprintf(" from [%s]", event.MAC)
+		}
+		line += " (observed neighbor evidence cannot be correlated to this probe; no RTT or received count)"
+	case "advertisement missing link-layer address":
+		line += " (Neighbor Advertisement omitted the target link-layer address; no RTT or received count)"
 	}
 	if event.SizeKnown {
 		line += fmt.Sprintf(" size=%dB (%s)", event.SizeBytes, event.SizeKind)
@@ -195,6 +202,8 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 	style := color.New(color.FgRed)
 	if event.Protocol == "NDP" && event.Outcome == "response unconfirmed" && event.CacheEntry {
 		style = color.New(color.FgBlue)
+	} else if event.Protocol == "NDP" && isUnconfirmedNDPOutcome(event.Outcome) {
+		style = color.New(color.FgYellow)
 	} else if event.Success {
 		style = color.New(color.FgGreen)
 		if event.Duplicate {
@@ -206,6 +215,10 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 	if event.Protocol == "NDP" && event.Outcome == "response unconfirmed" {
 		r.printNDPUnconfirmedHint()
 	}
+}
+
+func isUnconfirmedNDPOutcome(outcome string) bool {
+	return outcome == "response unconfirmed" || outcome == "neighbor evidence unconfirmed" || outcome == "advertisement missing link-layer address"
 }
 
 func (r *consoleReporter) printNDPUnconfirmedHint() {

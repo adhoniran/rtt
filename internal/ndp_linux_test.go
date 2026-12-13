@@ -128,11 +128,14 @@ func TestParseLinuxNDPNeighbor(t *testing.T) {
 	t.Run("matching neighbor", func(t *testing.T) {
 		message := linuxNDPNeighborMessage(7, unix.NUD_REACHABLE, target, hardware)
 		got, matched, err := parseLinuxNDPNotification(message, 7, target)
-		if err != nil {
-			t.Fatalf("parseLinuxNDPNotification(): %v", err)
+		if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+			t.Fatalf("parseLinuxNDPNotification() error = %v, want uncorrelated neighbor evidence", err)
 		}
 		if !matched || got.String() != hardware.String() {
 			t.Fatalf("neighbor = %s, matched=%t; want %s, true", got, matched, hardware)
+		}
+		if outcome, probeErr := ndpProbeFailure(err); outcome != "neighbor evidence unconfirmed" || probeErr != nil {
+			t.Fatalf("ndpProbeFailure() = (%q, %v), want unconfirmed evidence", outcome, probeErr)
 		}
 	})
 

@@ -134,12 +134,22 @@ func TestConsoleReporterDistinguishesNDPProbeOutcomes(t *testing.T) {
 		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 4,
 		Outcome: "probe error", Err: errors.New("permission denied"),
 	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 5,
+		Outcome: "neighbor evidence unconfirmed", MAC: "00:11:22:33:44:66",
+	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 6,
+		Outcome: "advertisement missing link-layer address",
+	})
 
 	for _, expected := range []string{
 		"[NDP] router (fe80::1) seq=1 neighbor response from [00:11:22:33:44:55] time=1.00ms",
 		"[NDP] router (fe80::1) seq=2 response unconfirmed (no fresh NDP confirmation before timeout; reachability unknown)",
 		"[NDP] router (fe80::1) seq=3 response unconfirmed",
 		"[NDP] router (fe80::1) seq=4 probe error: permission denied",
+		"[NDP] router (fe80::1) seq=5 neighbor evidence unconfirmed from [00:11:22:33:44:66] (observed neighbor evidence cannot be correlated to this probe; no RTT or received count)",
+		"[NDP] router (fe80::1) seq=6 advertisement missing link-layer address (Neighbor Advertisement omitted the target link-layer address; no RTT or received count)",
 		"NDP guidance: try another local IPv6 neighbor, or wait for an existing neighbor-cache entry to expire; its lifetime depends on OS and network settings, so there is no fixed wait time.",
 	} {
 		if !strings.Contains(stdout.String(), expected) {
@@ -151,6 +161,13 @@ func TestConsoleReporterDistinguishesNDPProbeOutcomes(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "offline") || strings.Contains(stdout.String(), "cache caused") {
 		t.Errorf("console inferred a cause or host status without evidence:\n%s", stdout.String())
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if strings.Contains(line, "seq=5") || strings.Contains(line, "seq=6") {
+			if strings.Contains(line, "time=") || strings.Contains(line, "[CACHE]") {
+				t.Errorf("uncorrelated NDP evidence was reported with RTT or cache status: %s", line)
+			}
+		}
 	}
 	if stderr.Len() != 0 {
 		t.Errorf("unexpected stderr output: %s", stderr.String())
@@ -180,8 +197,16 @@ func TestConsoleReporterPreservesNDPOutcomeDistinctionsInCiscoMode(t *testing.T)
 		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 4,
 		Outcome: "response unconfirmed",
 	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 5,
+		Outcome: "neighbor evidence unconfirmed",
+	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 6,
+		Outcome: "advertisement missing link-layer address",
+	})
 
-	if got, want := stdout.String(), "!?E?"; got != want {
+	if got, want := stdout.String(), "!?E???"; got != want {
 		t.Errorf("Cisco output = %q, want %q", got, want)
 	}
 	if !strings.Contains(stderr.String(), "Error: [NDP] router (fe80::1) seq=3: permission denied") {

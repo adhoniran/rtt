@@ -70,6 +70,8 @@ func TestNDPProbeFailureDistinguishesTimeoutFromOperationalError(t *testing.T) {
 		wantErr     bool
 	}{
 		{name: "timeout", err: os.ErrDeadlineExceeded, wantOutcome: "response unconfirmed"},
+		{name: "uncorrelated neighbor evidence", err: errNDPNeighborEvidenceUncorrelated, wantOutcome: "neighbor evidence unconfirmed"},
+		{name: "advertisement missing link-layer address", err: errNDPAdvertisementMissingLinkLayerAddress, wantOutcome: "advertisement missing link-layer address"},
 		{name: "operational error", err: errors.New("socket failed"), wantOutcome: "probe error", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -81,6 +83,17 @@ func TestNDPProbeFailureDistinguishesTimeoutFromOperationalError(t *testing.T) {
 				t.Errorf("ndpProbeFailure() error = %v, wantErr %t", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestUncorrelatedNDPResultHasNoRTTOrCacheClassification(t *testing.T) {
+	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
+	result, err := uncorrelatedNDPResult(hardware)
+	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		t.Fatalf("uncorrelatedNDPResult() error = %v, want uncorrelated neighbor evidence", err)
+	}
+	if result.Hardware.String() != hardware.String() || result.RTT != 0 || result.CacheEntry {
+		t.Fatalf("uncorrelatedNDPResult() = %+v, want MAC only without RTT/cache", result)
 	}
 }
 
@@ -126,7 +139,7 @@ func (c *fakeNDPConn) ReadFrom() (ndp.Message, *ipv6.ControlMessage, netip.Addr,
 	return result.message, nil, result.source, result.err
 }
 
-func TestSendNDPRequestUsesSolicitedNodeMulticastAndMatchesAdvertisement(t *testing.T) {
+func TestSendNDPRequestUsesSolicitedNodeMulticastAndClassifiesAdvertisementAsUncorrelated(t *testing.T) {
 	target := netip.MustParseAddr("fe80::1%eth0")
 	interfaceInfo := &net.Interface{
 		Index:        7,
@@ -147,14 +160,14 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndMatchesAdvertisement(t *test
 	}}
 
 	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, interfaceInfo, time.Second)
-	if err != nil {
-		t.Fatalf("sendNDPRequest(): %v", err)
+	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		t.Fatalf("sendNDPRequest() error = %v, want uncorrelated neighbor evidence", err)
 	}
 	if gotHardware.String() != wantHardware.String() {
 		t.Fatalf("neighbor hardware address = %s, want %s", gotHardware, wantHardware)
 	}
-	if rtt < 0 {
-		t.Fatalf("RTT = %s, want a non-negative duration", rtt)
+	if rtt != 0 {
+		t.Fatalf("RTT = %s, want zero for uncorrelated evidence", rtt)
 	}
 	if !conn.deadline.After(time.Now()) || conn.deadline.After(time.Now().Add(time.Second)) {
 		t.Fatalf("read deadline = %s, want approximately one second in the future", conn.deadline)
@@ -176,6 +189,37 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndMatchesAdvertisement(t *test
 	option, ok := request.Options[0].(*ndp.LinkLayerAddress)
 	if !ok || option.Direction != ndp.Source || option.Addr.String() != interfaceInfo.HardwareAddr.String() {
 		t.Fatalf("source link-layer option = %#v, want %s", request.Options[0], interfaceInfo.HardwareAddr)
+	}
+}
+
+func TestSendNDPRequestDoesNotAcceptAdvertisementWithoutTargetLinkLayerAddress(t *testing.T) {
+	target := netip.MustParseAddr("2001:db8::1")
+	for _, test := range []struct {
+		name    string
+		options []ndp.Option
+	}{
+		{name: "no options"},
+		{name: "source link-layer option", options: []ndp.Option{&ndp.LinkLayerAddress{
+			Direction: ndp.Source,
+			Addr:      net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55},
+		}}},
+		{name: "empty target link-layer option", options: []ndp.Option{&ndp.LinkLayerAddress{Direction: ndp.Target}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn := &fakeNDPConn{reads: []ndpReadResult{{message: &ndp.NeighborAdvertisement{
+				Solicited: true, TargetAddress: target, Options: test.options,
+			}}}}
+			hardware, rtt, err := sendNDPRequest(context.Background(), conn, target, &net.Interface{Index: 1, Name: "eth0"}, time.Second)
+			if !errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
+				t.Fatalf("sendNDPRequest() error = %v, want missing link-layer address", err)
+			}
+			if len(hardware) != 0 || rtt != 0 {
+				t.Fatalf("sendNDPRequest() = (%s, %s), want no MAC and no RTT", hardware, rtt)
+			}
+			if outcome, probeErr := ndpProbeFailure(err); outcome != "advertisement missing link-layer address" || probeErr != nil {
+				t.Fatalf("ndpProbeFailure() = (%q, %v), want an unconfirmed advertisement", outcome, probeErr)
+			}
+		})
 	}
 }
 

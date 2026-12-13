@@ -42,6 +42,11 @@ type ndpProbeResult struct {
 	CacheEntry bool
 }
 
+var (
+	errNDPNeighborEvidenceUncorrelated         = errors.New("neighbor evidence cannot be correlated to this probe")
+	errNDPAdvertisementMissingLinkLayerAddress = errors.New("Neighbor Advertisement has no target link-layer address")
+)
+
 type ndpProber interface {
 	Probe(context.Context, netip.Addr, time.Duration) (ndpProbeResult, error)
 	Close() error
@@ -385,14 +390,20 @@ func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, if
 			for _, option := range advertisement.Options {
 				linkLayerAddress, ok := option.(*ndp.LinkLayerAddress)
 				if ok && linkLayerAddress.Direction == ndp.Target {
+					if len(linkLayerAddress.Addr) == 0 {
+						return errNDPAdvertisementMissingLinkLayerAddress
+					}
 					hardware = append(net.HardwareAddr(nil), linkLayerAddress.Addr...)
-					return nil
+					return errNDPNeighborEvidenceUncorrelated
 				}
 			}
-			return nil
+			return errNDPAdvertisementMissingLinkLayerAddress
 		}
 	})
 	if err != nil {
+		if errors.Is(err, errNDPNeighborEvidenceUncorrelated) || errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
+			return hardware, 0, err
+		}
 		return nil, time.Since(started), err
 	}
 	return hardware, time.Since(started), nil
@@ -406,7 +417,17 @@ func isNDPTimeout(err error) bool {
 	return errors.As(err, &networkError) && networkError.Timeout()
 }
 
+func uncorrelatedNDPResult(hardware net.HardwareAddr) (ndpProbeResult, error) {
+	return ndpProbeResult{Hardware: append(net.HardwareAddr(nil), hardware...)}, errNDPNeighborEvidenceUncorrelated
+}
+
 func ndpProbeFailure(err error) (string, error) {
+	if errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		return "neighbor evidence unconfirmed", nil
+	}
+	if errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
+		return "advertisement missing link-layer address", nil
+	}
 	if isNDPTimeout(err) {
 		return "response unconfirmed", nil
 	}

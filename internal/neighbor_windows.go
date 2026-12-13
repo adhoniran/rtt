@@ -115,8 +115,11 @@ func windowsProbeNeighborWithCacheInfo(ctx context.Context, iface *net.Interface
 			return result, err
 		}
 		if found {
-			if !identifyCachedEntry || windowsNDPEntryIsNew(initialHardware, initialFound, cacheEntryDisappeared, hardware) {
+			if !identifyCachedEntry {
 				return ndpProbeResult{Hardware: hardware, RTT: time.Since(started)}, nil
+			}
+			if result, changed := windowsNDPEntryChangeResult(initialHardware, initialFound, cacheEntryDisappeared, hardware); changed {
+				return result, errNDPNeighborEvidenceUncorrelated
 			}
 		}
 		if identifyCachedEntry {
@@ -155,8 +158,11 @@ func windowsProbeNeighborWithCacheInfo(ctx context.Context, iface *net.Interface
 	}
 }
 
-func windowsNDPEntryIsNew(initialHardware net.HardwareAddr, initialFound, cacheEntryDisappeared bool, currentHardware net.HardwareAddr) bool {
-	return len(currentHardware) > 0 && (!initialFound || cacheEntryDisappeared || !bytes.Equal(currentHardware, initialHardware))
+func windowsNDPEntryChangeResult(initialHardware net.HardwareAddr, initialFound, cacheEntryDisappeared bool, currentHardware net.HardwareAddr) (ndpProbeResult, bool) {
+	if len(currentHardware) == 0 || (initialFound && !cacheEntryDisappeared && bytes.Equal(currentHardware, initialHardware)) {
+		return ndpProbeResult{}, false
+	}
+	return ndpProbeResult{Hardware: append(net.HardwareAddr(nil), currentHardware...)}, true
 }
 
 func windowsNeighborAddress(target netip.Addr, interfaceIndex int) (net.HardwareAddr, bool, error) {

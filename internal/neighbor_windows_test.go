@@ -43,7 +43,7 @@ func TestMakeWindowsNeighborRowLayoutAndIPv4Address(t *testing.T) {
 	}
 }
 
-func TestWindowsNDPEntryIsNew(t *testing.T) {
+func TestWindowsNDPEntryChangesAreUnconfirmed(t *testing.T) {
 	initial := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 	changed := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x66}
 	for _, test := range []struct {
@@ -60,8 +60,18 @@ func TestWindowsNDPEntryIsNew(t *testing.T) {
 		{name: "still absent", initialFound: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := windowsNDPEntryIsNew(initial, test.initialFound, test.cacheEntryDisappeared, test.currentHardware); got != test.want {
-				t.Errorf("windowsNDPEntryIsNew() = %t, want %t", got, test.want)
+			result, changed := windowsNDPEntryChangeResult(initial, test.initialFound, test.cacheEntryDisappeared, test.currentHardware)
+			if changed != test.want {
+				t.Fatalf("windowsNDPEntryChangeResult() changed = %t, want %t", changed, test.want)
+			}
+			if !changed {
+				return
+			}
+			if result.Hardware.String() != test.currentHardware.String() || result.RTT != 0 || result.CacheEntry {
+				t.Errorf("changed neighbor result = %+v, want MAC only without RTT/cache", result)
+			}
+			if outcome, probeErr := ndpProbeFailure(errNDPNeighborEvidenceUncorrelated); outcome != "neighbor evidence unconfirmed" || probeErr != nil {
+				t.Errorf("ndpProbeFailure() = (%q, %v), want unconfirmed evidence", outcome, probeErr)
 			}
 		})
 	}
