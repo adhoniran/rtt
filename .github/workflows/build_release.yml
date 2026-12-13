@@ -1,0 +1,131 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - 'release/**'
+    tags:
+      - 'v*.*.*'
+  pull_request:
+    branches:
+      - 'release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Cross-platform test suite
+    uses: ./.github/workflows/test.yml
+
+  validate-release-tag:
+    name: Validate release tag
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Verify SemVer tag is on main
+        env:
+          VERSION: ${{ github.ref_name }}
+          TAG_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag must be a semantic version such as v1.2.3."
+            exit 1
+          fi
+
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" FETCH_HEAD; then
+            echo "::error::Release tags must point to a commit already integrated into main."
+            exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.os }} ${{ matrix.arch }}
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [test, validate-release-tag]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, darwin]
+        arch: [amd64, arm64]
+    env:
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+      VERSION: ${{ github.ref_name }}
+      COMMIT: ${{ github.sha }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build and archive application
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p output artifacts
+          binary_name=rtt
+          if [[ "$GOOS" == windows ]]; then
+            binary_name+=.exe
+          fi
+
+          go build -trimpath -ldflags "-X main.version=$VERSION -X main.build=$COMMIT" -o "output/$binary_name" ./cmd/rtt
+          cp LICENSE.md output/
+
+          archive_name="rtt-${VERSION}-${GOOS}-${GOARCH}"
+          if [[ "$GOOS" == linux ]]; then
+            tar -czf "artifacts/${archive_name}.tar.gz" -C output "$binary_name" LICENSE.md
+          else
+            zip -j "artifacts/${archive_name}.zip" "output/$binary_name" output/LICENSE.md
+          fi
+
+      - name: Upload build archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          files: release-artifacts/*
+          tag_name: ${{ github.ref_name }}
+          name: RTT ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            Cross-platform binaries for Linux, Windows, and macOS (amd64 and arm64).
+            Source commit: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
