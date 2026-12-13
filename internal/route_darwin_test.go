@@ -41,3 +41,23 @@ func TestDarwinRouteAddressPreservesZone(t *testing.T) {
 		t.Fatalf("route address = %+v, want fe80::1 scoped to en0", address)
 	}
 }
+
+func TestDarwinRouteSocketInterface(t *testing.T) {
+	iface := &net.Interface{Name: "lo0", Index: 1}
+	for _, test := range []struct {
+		name        string
+		destination net.IP
+		want        *net.Interface
+	}{
+		{name: "IPv4 loopback", destination: net.IPv4(127, 0, 0, 1)},
+		{name: "IPv6 loopback", destination: net.IPv6loopback},
+		{name: "non-loopback", destination: net.ParseIP("192.0.2.1"), want: iface},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := darwinRouteSocketInterface(routeDestination{IP: test.destination, Interface: iface})
+			if got != test.want {
+				t.Fatalf("darwinRouteSocketInterface() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

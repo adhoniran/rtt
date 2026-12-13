@@ -65,7 +65,7 @@ func TraceRoute(ctx context.Context, cfg *AppConfig, measureTime bool, reporter 
 		}
 	}
 
-	conn, err := listenDarwinRouteConn(network, listenAddress, routeTarget.Interface, cfg.IPv6)
+	conn, err := listenDarwinRouteConn(network, listenAddress, darwinRouteSocketInterface(routeTarget), cfg.IPv6)
 	if err != nil {
 		return fmt.Errorf("create unprivileged ICMP socket: %w", err)
 	}
@@ -284,6 +284,15 @@ func darwinRouteBindOption(ipv6Enabled bool, index int) (level, option, value in
 		return unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, index, nil
 	}
 	return unix.IPPROTO_IP, unix.IP_BOUND_IF, index, nil
+}
+
+func darwinRouteSocketInterface(destination routeDestination) *net.Interface {
+	// Darwin routes loopback targets through lo0; binding the ICMP socket to
+	// that interface can suppress the local echo reply.
+	if destination.IP.IsLoopback() {
+		return nil
+	}
+	return destination.Interface
 }
 
 func darwinRouteAddress(destination routeDestination, port int) *net.UDPAddr {
