@@ -36,6 +36,23 @@ func routeIPNetwork(cfg *AppConfig) string {
 	return "ip4"
 }
 
+func routePeerIP(address net.Addr) (net.IP, bool) {
+	switch peer := address.(type) {
+	case *net.IPAddr:
+		if peer == nil || peer.IP == nil {
+			return nil, false
+		}
+		return append(net.IP(nil), peer.IP...), true
+	case *net.UDPAddr:
+		if peer == nil || peer.IP == nil {
+			return nil, false
+		}
+		return append(net.IP(nil), peer.IP...), true
+	default:
+		return nil, false
+	}
+}
+
 type routeProbeResult struct {
 	hopIP   net.IP
 	reached bool

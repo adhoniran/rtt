@@ -48,6 +48,31 @@ func TestICMPRouteQuoteMatchesProbe(t *testing.T) {
 	}
 }
 
+func TestRoutePeerIPAcceptsIPAndUDPAddresses(t *testing.T) {
+	want := net.ParseIP("2001:db8::1")
+	for _, test := range []struct {
+		name    string
+		address net.Addr
+		valid   bool
+	}{
+		{name: "IP address", address: &net.IPAddr{IP: want}, valid: true},
+		{name: "UDP address", address: &net.UDPAddr{IP: want, Port: 0}, valid: true},
+		{name: "nil IP address", address: &net.IPAddr{}, valid: false},
+		{name: "unsupported address", address: &net.TCPAddr{IP: want}, valid: false},
+		{name: "nil address", address: nil, valid: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := routePeerIP(test.address)
+			if ok != test.valid {
+				t.Fatalf("routePeerIP() valid = %t, want %t", ok, test.valid)
+			}
+			if ok && !got.Equal(want) {
+				t.Fatalf("routePeerIP() = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestICMPv6RouteQuoteMatchesProbe(t *testing.T) {
 	destination := net.ParseIP("2001:db8::1")
 	identifier, sequence := 42, 1234

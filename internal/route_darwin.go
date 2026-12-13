@@ -180,23 +180,23 @@ func probeDarwinRouteHopWithDestination(ctx context.Context, conn *darwinRouteCo
 		if err != nil {
 			continue
 		}
-		peerIP, ok := peer.(*net.IPAddr)
-		if !ok || peerIP.IP == nil {
+		peerIP, ok := routePeerIP(peer)
+		if !ok {
 			continue
 		}
 
 		switch body := message.Body.(type) {
 		case *icmp.Echo:
-			if message.Type == replyType && body.ID == identifier && body.Seq == sequence && string(body.Data) == "rtt-traceroute" && peerIP.IP.Equal(destination.IP) {
-				return peerIP.IP, true, nil
+			if message.Type == replyType && body.ID == identifier && body.Seq == sequence && string(body.Data) == "rtt-traceroute" && peerIP.Equal(destination.IP) {
+				return peerIP, true, nil
 			}
 		case *icmp.TimeExceeded:
 			if (!ipv6Enabled && icmpRouteQuoteMatches(body.Data, destination.IP, sequence)) || (ipv6Enabled && icmpv6RouteQuoteMatches(body.Data, destination.IP, identifier, sequence)) {
-				return peerIP.IP, false, nil
+				return peerIP, false, nil
 			}
 		case *icmp.DstUnreach:
 			if (!ipv6Enabled && icmpRouteQuoteMatches(body.Data, destination.IP, sequence)) || (ipv6Enabled && icmpv6RouteQuoteMatches(body.Data, destination.IP, identifier, sequence)) {
-				return peerIP.IP, false, nil
+				return peerIP, false, nil
 			}
 		}
 	}
