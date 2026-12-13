@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Adhoniran Gomes
 // SPDX-License-Identifier: GPL-3.0-only
 
-//go:build !linux
+//go:build !linux && !windows
 
 package internal
 

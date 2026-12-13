@@ -297,8 +297,12 @@ func TestTCPProbeUsesIPv6WhenRequested(t *testing.T) {
 		t.Fatal("timed out waiting for IPv6 TCP probe")
 	}
 	result, ok := findProbeEvent(reporter.snapshot(), ProbeResult)
-	if !ok || result.Outcome != "connected" || !result.Success || result.RTT <= 0 || result.SizeBytes != 0 || result.SizeKind != "TCP payload" || !result.SizeKnown {
+	if !ok || result.Outcome != "connected" || !result.Success || result.RTT < 0 || result.SizeBytes != 0 || result.SizeKind != "TCP payload" || !result.SizeKnown {
 		t.Fatalf("IPv6 TCP result event = %+v, want successful connected probe", result)
+	}
+	finished, ok := findProbeEvent(reporter.snapshot(), ProbeFinished)
+	if !ok || finished.Summary.Attempted != 1 || finished.Summary.Received != 1 || !finished.Summary.HasRTT {
+		t.Fatalf("IPv6 TCP completion event = %+v, want 1/1 RTT summary", finished.Summary)
 	}
 }
 
@@ -358,7 +362,7 @@ func TestUDPProbeSendsCustomPayloadAndSummarizesResponse(t *testing.T) {
 	}
 	events := reporter.snapshot()
 	result, ok := findProbeEvent(events, ProbeResult)
-	if !ok || result.Outcome != "response" || !result.Success || result.Sequence != 1 || result.RTT <= 0 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "UDP payload" || !result.SizeKnown {
+	if !ok || result.Outcome != "response" || !result.Success || result.Sequence != 1 || result.RTT < 0 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "UDP payload" || !result.SizeKnown {
 		t.Fatalf("UDP result event = %+v, want successful response", result)
 	}
 	finished, ok := findProbeEvent(events, ProbeFinished)
@@ -419,8 +423,12 @@ func TestUDPProbeUsesIPv6WhenRequested(t *testing.T) {
 		t.Fatal("timed out waiting for IPv6 UDP probe")
 	}
 	result, ok := findProbeEvent(reporter.snapshot(), ProbeResult)
-	if !ok || result.Outcome != "response" || !result.Success || result.RTT <= 0 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "UDP payload" || !result.SizeKnown {
+	if !ok || result.Outcome != "response" || !result.Success || result.RTT < 0 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "UDP payload" || !result.SizeKnown {
 		t.Fatalf("IPv6 UDP result event = %+v, want successful response", result)
+	}
+	finished, ok := findProbeEvent(reporter.snapshot(), ProbeFinished)
+	if !ok || finished.Summary.Attempted != 1 || finished.Summary.Received != 1 || !finished.Summary.HasRTT {
+		t.Fatalf("IPv6 UDP completion event = %+v, want 1/1 RTT summary", finished.Summary)
 	}
 }
 

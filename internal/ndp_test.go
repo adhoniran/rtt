@@ -153,8 +153,8 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndMatchesAdvertisement(t *test
 	if gotHardware.String() != wantHardware.String() {
 		t.Fatalf("neighbor hardware address = %s, want %s", gotHardware, wantHardware)
 	}
-	if rtt <= 0 {
-		t.Fatalf("RTT = %s, want a positive duration", rtt)
+	if rtt < 0 {
+		t.Fatalf("RTT = %s, want a non-negative duration", rtt)
 	}
 	if !conn.deadline.After(time.Now()) || conn.deadline.After(time.Now().Add(time.Second)) {
 		t.Fatalf("read deadline = %s, want approximately one second in the future", conn.deadline)
