@@ -71,3 +71,107 @@ jobs:
       - name: Check known vulnerabilities
         if: matrix.runner == 'ubuntu-latest'
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  ndp-integration:
+    name: NDP integration (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux veth
+            runner: ubuntu-latest
+          - platform: Windows neighbor table
+            runner: windows-latest
+          - platform: macOS Apple Silicon
+            runner: macos-latest
+          - platform: macOS Intel
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae1a2cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Prepare isolated IPv6 neighbor lab
+        if: runner.os == 'Linux'
+        run: |
+          sudo ip netns add ndp-test
+          sudo ip link add ndp-host type veth peer name ndp-peer
+          sudo ip link set ndp-peer netns ndp-test
+          sudo ip link set ndp-host up
+          sudo ip netns exec ndp-test ip link set lo up
+          sudo sysctl -w net.ipv6.conf.all.accept_dad=0
+          sudo sysctl -w net.ipv6.conf.ndp-host.accept_dad=0
+          sudo ip netns exec ndp-test sysctl -w net.ipv6.conf.all.accept_dad=0
+          sudo ip netns exec ndp-test sysctl -w net.ipv6.conf.ndp-peer.accept_dad=0
+          sudo ip -6 addr add fd24:24::1/64 dev ndp-host
+          sudo ip netns exec ndp-test ip link set ndp-peer up
+          sudo ip netns exec ndp-test ip -6 addr add fd24:24::2/64 dev ndp-peer
+          sleep 1
+
+      - name: Exercise Linux response, timeout, and cache paths
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          RTT_NDP_TEST_TARGET=fd24:24::2 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=uncorrelated go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          sudo ip -6 neigh flush to fd24:24::3 dev ndp-host || true
+          RTT_NDP_TEST_TARGET=fd24:24::3 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1500 go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          sudo ip -6 neigh replace fd24:24::4 lladdr 02:00:00:00:00:04 nud stale dev ndp-host
+          RTT_NDP_TEST_TARGET=fd24:24::4 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=cache RTT_NDP_TEST_TIMEOUT_MS=200 go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+
+      - name: Configure Windows unreachable link-local target
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $local = Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred | Where-Object { $_.IPAddress.StartsWith('fe80::') -and $_.InterfaceAlias -notmatch '^Loopback' } | Select-Object -First 1
+          if (-not $local) { throw 'No preferred IPv6 link-local address is available for the native NDP timeout probe.' }
+          "RTT_NDP_TEST_TARGET=fe80::dead:beef%$($local.InterfaceIndex)" >> $env:GITHUB_ENV
+          "RTT_NDP_TEST_INTERFACE=$($local.InterfaceAlias)" >> $env:GITHUB_ENV
+          'RTT_NDP_TEST_EXPECT=timeout' >> $env:GITHUB_ENV
+          'RTT_NDP_TEST_TIMEOUT_MS=1200' >> $env:GITHUB_ENV
+
+      - name: Configure macOS unreachable link-local target
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          iface="$(route -n get -inet6 default 2>/dev/null | awk '/interface:/{print $2; exit}')"
+          if [ -z "$iface" ] || ! ifconfig "$iface" | awk '/inet6 fe80:/{found=1} END{exit !found}'; then
+            iface="$(ifconfig -a | awk '/^[[:alnum:]]+[0-9]*:/{name=$1; sub(/:.*/, "", name)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/) {preferred=name; exit} if (!fallback) fallback=name} END{if (preferred) print preferred; else if (fallback) print fallback}')"
+          fi
+          if [ -z "$iface" ]; then
+            echo 'No IPv6 link-local interface is available for the native NDP timeout probe.' >&2
+            exit 1
+          fi
+          echo "RTT_NDP_TEST_TARGET=fe80::dead:beef%$iface" >> "$GITHUB_ENV"
+          echo "RTT_NDP_TEST_INTERFACE=$iface" >> "$GITHUB_ENV"
+          echo 'RTT_NDP_TEST_EXPECT=timeout' >> "$GITHUB_ENV"
+          echo 'RTT_NDP_TEST_TIMEOUT_MS=1200' >> "$GITHUB_ENV"
+
+      - name: Exercise Windows neighbor lookup loop
+        if: runner.os == 'Windows'
+        run: go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+
+      - name: Exercise macOS raw NDP timeout
+        if: runner.os == 'macOS'
+        shell: bash
+        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_TEST_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+
+      - name: Try live NDP exchange over macOS feth
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        shell: bash
+        run: |
+          sudo ifconfig feth0 create
+          sudo ifconfig feth1 create
+          sudo ifconfig feth0 peer feth1
+          sudo ifconfig feth0 up
+          sudo ifconfig feth1 up
+          sudo ifconfig feth0 inet6 fd24:24:24::1 prefixlen 64
+          sudo ifconfig feth1 inet6 fd24:24:24::2 prefixlen 64
+          sudo env RTT_NDP_TEST_TARGET=fd24:24:24::2%feth0 RTT_NDP_TEST_INTERFACE=feth0 RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=2000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'

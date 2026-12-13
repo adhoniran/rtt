@@ -67,6 +67,39 @@ func TestWaitLinuxNDPNotificationHonorsDeadline(t *testing.T) {
 	}
 }
 
+func TestWaitLinuxNDPNotificationClassifiesMatchingNetlinkEvidence(t *testing.T) {
+	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("create deterministic notification socket pair: %v", err)
+	}
+	defer func() {
+		for _, fd := range sockets {
+			if err := unix.Close(fd); err != nil {
+				t.Errorf("close notification socket: %v", err)
+			}
+		}
+	}()
+
+	target := netip.MustParseAddr("2001:db8::10")
+	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
+	for _, message := range []syscall.NetlinkMessage{
+		linuxNDPNeighborMessage(7, unix.NUD_REACHABLE, netip.MustParseAddr("2001:db8::11"), hardware),
+		linuxNDPNeighborMessage(7, unix.NUD_REACHABLE, target, hardware),
+	} {
+		if _, err := unix.Write(sockets[1], marshalLinuxNetlinkMessage(message)); err != nil {
+			t.Fatalf("queue deterministic neighbor notification: %v", err)
+		}
+	}
+
+	got, err := waitLinuxNDPNotification(context.Background(), sockets[0], 7, target, time.Now().Add(time.Second))
+	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		t.Fatalf("waitLinuxNDPNotification() error = %v, want uncorrelated neighbor evidence", err)
+	}
+	if got.String() != hardware.String() {
+		t.Fatalf("waitLinuxNDPNotification() hardware = %s, want %s", got, hardware)
+	}
+}
+
 func TestLinuxARPNeighborAddressUsesUnprivilegedRouteNetlink(t *testing.T) {
 	iface, err := net.InterfaceByName("lo")
 	if err != nil {
@@ -255,4 +288,15 @@ func appendLinuxNDPAttribute(data []byte, attributeType uint16, value []byte) []
 	binary.NativeEndian.PutUint16(attribute[2:4], attributeType)
 	copy(attribute[linuxNDPAttributeHeader:], value)
 	return append(data, attribute...)
+}
+
+func marshalLinuxNetlinkMessage(message syscall.NetlinkMessage) []byte {
+	buffer := make([]byte, linuxNDPNetlinkHeaderSize+len(message.Data))
+	binary.NativeEndian.PutUint32(buffer[0:4], uint32(len(buffer)))
+	binary.NativeEndian.PutUint16(buffer[4:6], message.Header.Type)
+	binary.NativeEndian.PutUint16(buffer[6:8], message.Header.Flags)
+	binary.NativeEndian.PutUint32(buffer[8:12], message.Header.Seq)
+	binary.NativeEndian.PutUint32(buffer[12:16], message.Header.Pid)
+	copy(buffer[linuxNDPNetlinkHeaderSize:], message.Data)
+	return buffer
 }
