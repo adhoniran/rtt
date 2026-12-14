@@ -7,6 +7,7 @@ package internal
 
 import (
 	"net"
+	"net/netip"
 	"testing"
 )
 
@@ -15,5 +16,12 @@ func TestNativeNDPMessageSizeIsKnown(t *testing.T) {
 	size, known := ndpMessageSize(iface)
 	if !known || size <= 0 {
 		t.Fatalf("ndpMessageSize() = (%d, %t), want a known positive message size", size, known)
+	}
+}
+
+func TestOtherPlatformNDPDoesNotClassifyNeighborCache(t *testing.T) {
+	entry, found := lookupNDPNeighborCache(1, netip.MustParseAddr("fe80::1"))
+	if found || len(entry.Hardware) != 0 || entry.State != 0 {
+		t.Fatalf("lookupNDPNeighborCache() = (%+v, %t), want no cache entry", entry, found)
 	}
 }

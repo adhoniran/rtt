@@ -176,6 +176,7 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 			line += fmt.Sprintf(" from [%s]", event.MAC)
 		}
 		line += " time=" + internal.FormatDuration(event.RTT)
+		line += " (observed; not exclusive causality)"
 	case "response unconfirmed":
 		if event.CacheEntry {
 			line += " [CACHE]"
@@ -191,6 +192,8 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 		line += " (observed neighbor evidence cannot be correlated to this probe; no RTT or received count)"
 	case "advertisement missing link-layer address":
 		line += " (Neighbor Advertisement omitted the target link-layer address; no RTT or received count)"
+	case "advertisement invalid link-layer address":
+		line += " (Neighbor Advertisement had an invalid target link-layer address; no RTT or received count)"
 	}
 	if event.SizeKnown {
 		line += fmt.Sprintf(" size=%dB (%s)", event.SizeBytes, event.SizeKind)
@@ -218,7 +221,7 @@ func (r *consoleReporter) printResult(event internal.ProbeEvent) {
 }
 
 func isUnconfirmedNDPOutcome(outcome string) bool {
-	return outcome == "response unconfirmed" || outcome == "neighbor evidence unconfirmed" || outcome == "advertisement missing link-layer address"
+	return outcome == "response unconfirmed" || outcome == "neighbor evidence unconfirmed" || outcome == "advertisement missing link-layer address" || outcome == "advertisement invalid link-layer address"
 }
 
 func (r *consoleReporter) printNDPUnconfirmedHint() {

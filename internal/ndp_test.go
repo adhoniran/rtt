@@ -72,6 +72,7 @@ func TestNDPProbeFailureDistinguishesTimeoutFromOperationalError(t *testing.T) {
 		{name: "timeout", err: os.ErrDeadlineExceeded, wantOutcome: "response unconfirmed"},
 		{name: "uncorrelated neighbor evidence", err: errNDPNeighborEvidenceUncorrelated, wantOutcome: "neighbor evidence unconfirmed"},
 		{name: "advertisement missing link-layer address", err: errNDPAdvertisementMissingLinkLayerAddress, wantOutcome: "advertisement missing link-layer address"},
+		{name: "advertisement invalid link-layer address", err: errNDPAdvertisementInvalidLinkLayerAddress, wantOutcome: "advertisement invalid link-layer address"},
 		{name: "operational error", err: errors.New("socket failed"), wantOutcome: "probe error", wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -105,9 +106,10 @@ func TestFindNDPInterfaceRequiresScopeForLinkLocalTarget(t *testing.T) {
 }
 
 type ndpReadResult struct {
-	message ndp.Message
-	source  netip.Addr
-	err     error
+	message        ndp.Message
+	controlMessage *ipv6.ControlMessage
+	source         netip.Addr
+	err            error
 }
 
 type fakeNDPConn struct {
@@ -136,10 +138,10 @@ func (c *fakeNDPConn) ReadFrom() (ndp.Message, *ipv6.ControlMessage, netip.Addr,
 	}
 	result := c.reads[0]
 	c.reads = c.reads[1:]
-	return result.message, nil, result.source, result.err
+	return result.message, result.controlMessage, result.source, result.err
 }
 
-func TestSendNDPRequestUsesSolicitedNodeMulticastAndClassifiesAdvertisementAsUncorrelated(t *testing.T) {
+func TestSendNDPRequestUsesSolicitedNodeMulticastAndAcceptsValidAdvertisement(t *testing.T) {
 	target := netip.MustParseAddr("fe80::1%eth0")
 	interfaceInfo := &net.Interface{
 		Index:        7,
@@ -147,27 +149,33 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndClassifiesAdvertisementAsUnc
 		HardwareAddr: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55},
 	}
 	wantHardware := net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x01}
-	conn := &fakeNDPConn{reads: []ndpReadResult{
-		{message: &ndp.NeighborAdvertisement{Solicited: true, TargetAddress: netip.MustParseAddr("fe80::2")}},
-		{message: &ndp.NeighborAdvertisement{
-			Solicited:     true,
-			TargetAddress: netip.MustParseAddr("fe80::1"),
-			Options: []ndp.Option{&ndp.LinkLayerAddress{
-				Direction: ndp.Target,
-				Addr:      wantHardware,
-			}},
+	validAdvertisement := &ndp.NeighborAdvertisement{
+		Solicited:     true,
+		TargetAddress: netip.MustParseAddr("fe80::1"),
+		Options: []ndp.Option{&ndp.LinkLayerAddress{
+			Direction: ndp.Target,
+			Addr:      wantHardware,
 		}},
+	}
+	validControlMessage := &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: interfaceInfo.Index}
+	conn := &fakeNDPConn{reads: []ndpReadResult{
+		{message: &ndp.NeighborAdvertisement{Solicited: true, TargetAddress: netip.MustParseAddr("fe80::2")}, controlMessage: validControlMessage, source: netip.MustParseAddr("fe80::2")},
+		{message: &ndp.NeighborAdvertisement{TargetAddress: netip.MustParseAddr("fe80::1")}, controlMessage: validControlMessage, source: netip.MustParseAddr("fe80::1")},
+		{message: validAdvertisement, controlMessage: &ipv6.ControlMessage{HopLimit: 64, IfIndex: interfaceInfo.Index}, source: netip.MustParseAddr("fe80::1")},
+		{message: validAdvertisement, controlMessage: &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: interfaceInfo.Index + 1}, source: netip.MustParseAddr("fe80::1")},
+		{message: validAdvertisement, controlMessage: validControlMessage, source: netip.MustParseAddr("ff02::1")},
+		{message: validAdvertisement, controlMessage: validControlMessage, source: netip.MustParseAddr("fe80::1")},
 	}}
 
 	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, interfaceInfo, time.Second)
-	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
-		t.Fatalf("sendNDPRequest() error = %v, want uncorrelated neighbor evidence", err)
+	if err != nil {
+		t.Fatalf("sendNDPRequest() error = %v, want a valid neighbor response", err)
 	}
 	if gotHardware.String() != wantHardware.String() {
 		t.Fatalf("neighbor hardware address = %s, want %s", gotHardware, wantHardware)
 	}
-	if rtt != 0 {
-		t.Fatalf("RTT = %s, want zero for uncorrelated evidence", rtt)
+	if rtt <= 0 {
+		t.Fatalf("RTT = %s, want a positive response time", rtt)
 	}
 	if !conn.deadline.After(time.Now()) || conn.deadline.After(time.Now().Add(time.Second)) {
 		t.Fatalf("read deadline = %s, want approximately one second in the future", conn.deadline)
@@ -206,9 +214,11 @@ func TestSendNDPRequestDoesNotAcceptAdvertisementWithoutTargetLinkLayerAddress(t
 		{name: "empty target link-layer option", options: []ndp.Option{&ndp.LinkLayerAddress{Direction: ndp.Target}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			conn := &fakeNDPConn{reads: []ndpReadResult{{message: &ndp.NeighborAdvertisement{
-				Solicited: true, TargetAddress: target, Options: test.options,
-			}}}}
+			conn := &fakeNDPConn{reads: []ndpReadResult{{
+				message:        &ndp.NeighborAdvertisement{Solicited: true, TargetAddress: target, Options: test.options},
+				controlMessage: &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: 1},
+				source:         netip.MustParseAddr("fe80::2"),
+			}}}
 			hardware, rtt, err := sendNDPRequest(context.Background(), conn, target, &net.Interface{Index: 1, Name: "eth0"}, time.Second)
 			if !errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
 				t.Fatalf("sendNDPRequest() error = %v, want missing link-layer address", err)
@@ -253,6 +263,106 @@ func TestSendNDPRequestReturnsTimeoutAndPropagatesErrors(t *testing.T) {
 			t.Fatalf("sendNDPRequest() error = %v, want %v", err, wantErr)
 		}
 	})
+}
+
+func TestSendNDPRequestRejectsInvalidTargetLinkLayerAddress(t *testing.T) {
+	target := netip.MustParseAddr("2001:db8::1")
+	conn := &fakeNDPConn{reads: []ndpReadResult{{
+		message: &ndp.NeighborAdvertisement{
+			Solicited:     true,
+			TargetAddress: target,
+			Options: []ndp.Option{&ndp.LinkLayerAddress{
+				Direction: ndp.Target,
+				Addr:      net.HardwareAddr{0x02, 0x00, 0x5e},
+			}},
+		},
+		controlMessage: &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: 1},
+		source:         netip.MustParseAddr("2001:db8::2"),
+	}}}
+
+	hardware, rtt, err := sendNDPRequest(context.Background(), conn, target, &net.Interface{
+		Index: 1, Name: "eth0", HardwareAddr: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55},
+	}, time.Second)
+	if !errors.Is(err, errNDPAdvertisementInvalidLinkLayerAddress) {
+		t.Fatalf("sendNDPRequest() error = %v, want invalid link-layer address", err)
+	}
+	if len(hardware) != 0 || rtt != 0 {
+		t.Fatalf("sendNDPRequest() = (%s, %s), want no MAC and no RTT", hardware, rtt)
+	}
+}
+
+func TestSendNDPRequestWaitsForValidAdvertisementAfterMissingAddress(t *testing.T) {
+	target := netip.MustParseAddr("2001:db8::1")
+	hardware := net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x01}
+	controlMessage := &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: 1}
+	conn := &fakeNDPConn{reads: []ndpReadResult{
+		{
+			message:        &ndp.NeighborAdvertisement{Solicited: true, TargetAddress: target},
+			controlMessage: controlMessage,
+			source:         netip.MustParseAddr("2001:db8::2"),
+		},
+		{
+			message: &ndp.NeighborAdvertisement{
+				Solicited:     true,
+				TargetAddress: target,
+				Options: []ndp.Option{&ndp.LinkLayerAddress{
+					Direction: ndp.Target,
+					Addr:      hardware,
+				}},
+			},
+			controlMessage: controlMessage,
+			source:         netip.MustParseAddr("2001:db8::2"),
+		},
+	}}
+
+	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, &net.Interface{
+		Index: 1, Name: "eth0", HardwareAddr: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55},
+	}, time.Second)
+	if err != nil {
+		t.Fatalf("sendNDPRequest() error = %v, want valid advertisement after malformed one", err)
+	}
+	if gotHardware.String() != hardware.String() || rtt <= 0 {
+		t.Fatalf("sendNDPRequest() = (%s, %s), want MAC %s and positive RTT", gotHardware, rtt, hardware)
+	}
+}
+
+func TestClassifyNDPTimeoutOnlyMarksUnchangedPreexistingNeighborAsCache(t *testing.T) {
+	initial := net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x01}
+	changed := net.HardwareAddr{0x02, 0x00, 0x5e, 0x10, 0x00, 0x02}
+	initialEntry := ndpNeighborCacheEntry{Hardware: initial, State: 4}
+	changedEntry := ndpNeighborCacheEntry{Hardware: changed, State: 4}
+	timeoutErr := os.ErrDeadlineExceeded
+	for _, test := range []struct {
+		name             string
+		initialEntry     ndpNeighborCacheEntry
+		initialFound     bool
+		currentEntry     ndpNeighborCacheEntry
+		currentFound     bool
+		wantHardware     net.HardwareAddr
+		wantCache        bool
+		wantUncorrelated bool
+	}{
+		{name: "same preexisting entry", initialEntry: initialEntry, initialFound: true, currentEntry: initialEntry, currentFound: true, wantHardware: initial, wantCache: true},
+		{name: "new entry after timeout", currentEntry: initialEntry, currentFound: true, wantHardware: initial, wantUncorrelated: true},
+		{name: "changed MAC", initialEntry: initialEntry, initialFound: true, currentEntry: changedEntry, currentFound: true, wantHardware: changed, wantUncorrelated: true},
+		{name: "changed state with same MAC", initialEntry: initialEntry, initialFound: true, currentEntry: ndpNeighborCacheEntry{Hardware: initial, State: 5}, currentFound: true, wantHardware: initial, wantUncorrelated: true},
+		{name: "missing entry", initialEntry: initialEntry, initialFound: true},
+		{name: "no entry"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := classifyNDPTimeout(test.initialEntry, test.initialFound, test.currentEntry, test.currentFound, timeoutErr)
+			if result.Hardware.String() != test.wantHardware.String() || result.CacheEntry != test.wantCache || result.RTT != 0 {
+				t.Fatalf("classifyNDPTimeout() result = %+v, want hardware %s cache=%t and zero RTT", result, test.wantHardware, test.wantCache)
+			}
+			if test.wantUncorrelated {
+				if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+					t.Fatalf("classifyNDPTimeout() error = %v, want uncorrelated evidence", err)
+				}
+			} else if !errors.Is(err, timeoutErr) {
+				t.Fatalf("classifyNDPTimeout() error = %v, want timeout", err)
+			}
+		})
+	}
 }
 
 func TestSendNDPRequestIgnoresUnsolicitedAdvertisements(t *testing.T) {

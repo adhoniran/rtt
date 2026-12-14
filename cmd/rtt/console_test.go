@@ -99,7 +99,7 @@ func TestConsoleReporterUsesUniformProbeLineForARPAndNDP(t *testing.T) {
 
 	for _, expected := range []string{
 		"[ARP] router (192.0.2.1) seq=1 send error: send failed",
-		"[NDP] router (fe80::1) seq=1 neighbor response time=1.00ms",
+		"[NDP] router (fe80::1) seq=1 neighbor response time=1.00ms (observed; not exclusive causality)",
 		"--- router (fe80::1) NDP statistics ---",
 	} {
 		if !strings.Contains(stdout.String(), expected) {
@@ -142,14 +142,19 @@ func TestConsoleReporterDistinguishesNDPProbeOutcomes(t *testing.T) {
 		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 6,
 		Outcome: "advertisement missing link-layer address",
 	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 7,
+		Outcome: "advertisement invalid link-layer address",
+	})
 
 	for _, expected := range []string{
-		"[NDP] router (fe80::1) seq=1 neighbor response from [00:11:22:33:44:55] time=1.00ms",
+		"[NDP] router (fe80::1) seq=1 neighbor response from [00:11:22:33:44:55] time=1.00ms (observed; not exclusive causality)",
 		"[NDP] router (fe80::1) seq=2 response unconfirmed (no fresh NDP confirmation before timeout; reachability unknown)",
 		"[NDP] router (fe80::1) seq=3 response unconfirmed",
 		"[NDP] router (fe80::1) seq=4 probe error: permission denied",
 		"[NDP] router (fe80::1) seq=5 neighbor evidence unconfirmed from [00:11:22:33:44:66] (observed neighbor evidence cannot be correlated to this probe; no RTT or received count)",
 		"[NDP] router (fe80::1) seq=6 advertisement missing link-layer address (Neighbor Advertisement omitted the target link-layer address; no RTT or received count)",
+		"[NDP] router (fe80::1) seq=7 advertisement invalid link-layer address (Neighbor Advertisement had an invalid target link-layer address; no RTT or received count)",
 		"NDP guidance: try another local IPv6 neighbor, or wait for an existing neighbor-cache entry to expire; its lifetime depends on OS and network settings, so there is no fixed wait time.",
 	} {
 		if !strings.Contains(stdout.String(), expected) {
@@ -163,7 +168,7 @@ func TestConsoleReporterDistinguishesNDPProbeOutcomes(t *testing.T) {
 		t.Errorf("console inferred a cause or host status without evidence:\n%s", stdout.String())
 	}
 	for _, line := range strings.Split(stdout.String(), "\n") {
-		if strings.Contains(line, "seq=5") || strings.Contains(line, "seq=6") {
+		if strings.Contains(line, "seq=5") || strings.Contains(line, "seq=6") || strings.Contains(line, "seq=7") {
 			if strings.Contains(line, "time=") || strings.Contains(line, "[CACHE]") {
 				t.Errorf("uncorrelated NDP evidence was reported with RTT or cache status: %s", line)
 			}
@@ -205,8 +210,12 @@ func TestConsoleReporterPreservesNDPOutcomeDistinctionsInCiscoMode(t *testing.T)
 		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 6,
 		Outcome: "advertisement missing link-layer address",
 	})
+	reporter.ReportProbe(internal.ProbeEvent{
+		Kind: internal.ProbeResult, Protocol: "NDP", Target: "router (fe80::1)", Sequence: 7,
+		Outcome: "advertisement invalid link-layer address",
+	})
 
-	if got, want := stdout.String(), "!?E???"; got != want {
+	if got, want := stdout.String(), "!?E????"; got != want {
 		t.Errorf("Cisco output = %q, want %q", got, want)
 	}
 	if !strings.Contains(stderr.String(), "Error: [NDP] router (fe80::1) seq=3: permission denied") {
@@ -284,7 +293,7 @@ func TestFormatProbeResultUsesCommonProtocolFields(t *testing.T) {
 	}
 }
 
-func TestConsoleReporterShowsZeroLengthPayloadAndOmitsUnknownSize(t *testing.T) {
+func TestConsoleReporterShowsZeroLengthPayloadAndNDPMessageSize(t *testing.T) {
 	originalNoColor := color.NoColor
 	color.NoColor = true
 	t.Cleanup(func() { color.NoColor = originalNoColor })
@@ -301,7 +310,7 @@ func TestConsoleReporterShowsZeroLengthPayloadAndOmitsUnknownSize(t *testing.T) 
 	})
 	reporter.ReportProbe(internal.ProbeEvent{
 		Kind: internal.ProbeResult, Protocol: "NDP", Target: "fe80::1", Sequence: 1,
-		Outcome: "neighbor response", Success: true,
+		Outcome: "neighbor response", Success: true, SizeBytes: 32, SizeKind: "NDP message", SizeKnown: true,
 	})
 
 	output := stdout.String()
@@ -314,8 +323,8 @@ func TestConsoleReporterShowsZeroLengthPayloadAndOmitsUnknownSize(t *testing.T) 
 	if strings.Contains(output, "[TCP] localhost:443 seq=2 connection failed size=") {
 		t.Errorf("unknown TCP size was unexpectedly printed for a pre-send failure:\n%s", output)
 	}
-	if strings.Contains(output, "[NDP] fe80::1 seq=1 neighbor response size=") {
-		t.Errorf("unknown NDP size was unexpectedly printed:\n%s", output)
+	if !strings.Contains(output, "[NDP] fe80::1 seq=1 neighbor response time=0.00ms (observed; not exclusive causality) size=32B (NDP message)") {
+		t.Errorf("NDP response output omitted the Neighbor Solicitation size:\n%s", output)
 	}
 }
 

@@ -7,11 +7,8 @@ package internal
 
 import (
 	"context"
-	"errors"
 	"os"
-	"runtime"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 )
@@ -27,32 +24,8 @@ func TestNDPIntegrationToConfiguredNeighbor(t *testing.T) {
 	}
 	expect := os.Getenv("RTT_NDP_TEST_EXPECT")
 	if expect == "" {
-		t.Skip("set RTT_NDP_TEST_EXPECT to uncorrelated, timeout, or cache")
+		t.Skip("set RTT_NDP_TEST_EXPECT to response, timeout, or cache")
 	}
-
-	target, err := resolveIPv6(targetValue)
-	if err != nil {
-		t.Fatalf("resolve NDP target: %v", err)
-	}
-	if err := validateNDPAddress(target); err != nil {
-		t.Fatalf("validate NDP target: %v", err)
-	}
-	iface, localIP, err := findNDPInterface(target, interfaceName)
-	if err != nil {
-		t.Fatalf("find NDP interface: %v", err)
-	}
-	if err := validateNDPNeighbor(target, localIP, iface.Name); err != nil {
-		t.Fatalf("validate NDP neighbor: %v", err)
-	}
-	prober, _, err := newNDPProber(iface, localIP)
-	if err != nil {
-		t.Fatalf("create NDP prober: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := prober.Close(); err != nil {
-			t.Errorf("close NDP prober: %v", err)
-		}
-	})
 
 	timeout := 1500 * time.Millisecond
 	if timeoutValue := os.Getenv("RTT_NDP_TEST_TIMEOUT_MS"); timeoutValue != "" {
@@ -64,54 +37,50 @@ func TestNDPIntegrationToConfiguredNeighbor(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
 	defer cancel()
-	result, probeErr := prober.Probe(ctx, target, timeout)
+	reporter := &probeEventRecorder{}
+	count, stopAfter := 1, 0
+	if expect == "response" {
+		count, stopAfter = 0, 1
+	}
+	runErr := RunNDP(ctx, &AppConfig{
+		Target: targetValue, Interface: interfaceName, Count: count, StopAfter: stopAfter, Timeout: int(timeout / time.Millisecond),
+	}, reporter)
+	if runErr != nil {
+		t.Fatalf("RunNDP() error = %v", runErr)
+	}
+	events := reporter.snapshot()
+	result, ok := findProbeEvent(events, ProbeResult)
+	if !ok {
+		t.Fatal("RunNDP() did not report a probe result")
+	}
+	summary, ok := findProbeEvent(events, ProbeFinished)
+	if !ok {
+		t.Fatal("RunNDP() did not report a summary")
+	}
 
 	switch expect {
-	case "uncorrelated":
-		if !errors.Is(probeErr, errNDPNeighborEvidenceUncorrelated) || len(result.Hardware) == 0 || result.RTT != 0 || result.CacheEntry {
-			t.Fatalf("probe result = %+v, error = %v; want uncorrelated neighbor evidence with MAC, no RTT, and no cache classification", result, probeErr)
+	case "response":
+		if result.Outcome != "neighbor response" || !result.Success || result.MAC == "" || result.RTT <= 0 || result.CacheEntry || !result.SizeKnown {
+			t.Fatalf("probe result = %+v; want an observed NDP response with MAC, RTT, and request size, without cache classification", result)
+		}
+		if summary.Summary.Attempted != 1 || summary.Summary.Received != 1 || !summary.Summary.HasRTT {
+			t.Fatalf("probe summary = %+v; want one attempt and one successful response with RTT", summary.Summary)
 		}
 	case "timeout":
-		if isDarwinNDPRouteUnavailable(runtime.GOOS, probeErr) {
-			t.Skipf("macOS runner has no route for NDP multicast on interface %s; timeout behavior was not exercised: %v", iface.Name, probeErr)
+		if result.Outcome != "response unconfirmed" || result.MAC != "" || result.RTT != 0 || result.CacheEntry || result.Success {
+			t.Fatalf("probe result = %+v; want timeout without MAC, RTT, cache classification, or success", result)
 		}
-		if !isNDPTimeout(probeErr) || len(result.Hardware) != 0 || result.RTT != 0 || result.CacheEntry {
-			t.Fatalf("probe result = %+v, error = %v; want timeout without MAC, RTT, or cache classification", result, probeErr)
+		if summary.Summary.Attempted != 1 || summary.Summary.Received != 0 || summary.Summary.HasRTT {
+			t.Fatalf("probe summary = %+v; want one attempt and no successful response", summary.Summary)
 		}
 	case "cache":
-		if !errors.Is(probeErr, os.ErrDeadlineExceeded) || len(result.Hardware) == 0 || result.RTT != 0 || !result.CacheEntry {
-			t.Fatalf("probe result = %+v, error = %v; want pre-existing cache entry without RTT", result, probeErr)
+		if result.Outcome != "response unconfirmed" || result.MAC == "" || result.RTT != 0 || !result.CacheEntry || result.Success || result.SizeKnown {
+			t.Fatalf("probe result = %+v; want a pre-existing cache entry without RTT, request size, or success", result)
+		}
+		if summary.Summary.Attempted != 1 || summary.Summary.Received != 0 || summary.Summary.HasRTT {
+			t.Fatalf("probe summary = %+v; cached neighbor must not count as a successful response", summary.Summary)
 		}
 	default:
 		t.Fatalf("unsupported RTT_NDP_TEST_EXPECT %q", expect)
-	}
-}
-
-func isDarwinNDPRouteUnavailable(goos string, err error) bool {
-	if goos != "darwin" || err == nil {
-		return false
-	}
-	errorText := strings.ToLower(err.Error())
-	return strings.Contains(errorText, "send neighbor solicitation:") && strings.Contains(errorText, "no route to host")
-}
-
-func TestIsDarwinNDPRouteUnavailable(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		goos string
-		err  error
-		want bool
-	}{
-		{name: "Darwin send has no route", goos: "darwin", err: errors.New("send Neighbor Solicitation: sendmsg: no route to host"), want: true},
-		{name: "Darwin read error is not skipped", goos: "darwin", err: errors.New("read neighbor advertisement: no route to host")},
-		{name: "other Darwin send error is not skipped", goos: "darwin", err: errors.New("send Neighbor Solicitation: permission denied")},
-		{name: "Linux no-route error is not skipped", goos: "linux", err: errors.New("send Neighbor Solicitation: no route to host")},
-		{name: "nil error is not skipped", goos: "darwin"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := isDarwinNDPRouteUnavailable(test.goos, test.err); got != test.want {
-				t.Fatalf("isDarwinNDPRouteUnavailable() = %t, want %t", got, test.want)
-			}
-		})
 	}
 }

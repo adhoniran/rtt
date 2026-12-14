@@ -16,6 +16,7 @@
 package internal
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,9 +43,15 @@ type ndpProbeResult struct {
 	CacheEntry bool
 }
 
+type ndpNeighborCacheEntry struct {
+	Hardware net.HardwareAddr
+	State    uint32
+}
+
 var (
 	errNDPNeighborEvidenceUncorrelated         = errors.New("neighbor evidence cannot be correlated to this probe")
 	errNDPAdvertisementMissingLinkLayerAddress = errors.New("Neighbor Advertisement has no target link-layer address")
+	errNDPAdvertisementInvalidLinkLayerAddress = errors.New("Neighbor Advertisement has an invalid target link-layer address")
 )
 
 type ndpProber interface {
@@ -355,10 +362,28 @@ func interfaceIPv6Addresses(iface *net.Interface) ([]netip.Addr, error) {
 	return result, nil
 }
 
+func ndpMessageSize(iface *net.Interface) (int, bool) {
+	request := &ndp.NeighborSolicitation{TargetAddress: netip.IPv6Loopback()}
+	if len(iface.HardwareAddr) > 0 {
+		request.Options = []ndp.Option{&ndp.LinkLayerAddress{
+			Direction: ndp.Source,
+			Addr:      iface.HardwareAddr,
+		}}
+	}
+	message, err := ndp.MarshalMessage(request)
+	if err != nil {
+		return 0, false
+	}
+	return len(message), true
+}
+
 func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, iface *net.Interface, timeout time.Duration) (net.HardwareAddr, time.Duration, error) {
 	started := time.Now()
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
+	}
+	if timeout <= 0 {
+		timeout = 2 * time.Second
 	}
 
 	target = target.WithZone("")
@@ -374,39 +399,72 @@ func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, if
 		}}
 	}
 	var hardware net.HardwareAddr
+	var invalidAdvertisementErr error
 	err = readWithContextFunc(ctx, timeout, client.SetReadDeadline, func() error {
 		if err := client.WriteTo(request, nil, group); err != nil {
 			return fmt.Errorf("send Neighbor Solicitation: %w", err)
 		}
 		for {
-			message, _, _, readErr := client.ReadFrom()
+			message, controlMessage, source, readErr := client.ReadFrom()
 			if readErr != nil {
 				return readErr
 			}
-			advertisement, ok := message.(*ndp.NeighborAdvertisement)
-			if !ok || !advertisement.Solicited || advertisement.TargetAddress.WithZone("") != target {
+			hardwareAddress, validationErr, matched := validateNDPAdvertisement(message, controlMessage, source, target, iface)
+			if !matched {
 				continue
 			}
-			for _, option := range advertisement.Options {
-				linkLayerAddress, ok := option.(*ndp.LinkLayerAddress)
-				if ok && linkLayerAddress.Direction == ndp.Target {
-					if len(linkLayerAddress.Addr) == 0 {
-						return errNDPAdvertisementMissingLinkLayerAddress
-					}
-					hardware = append(net.HardwareAddr(nil), linkLayerAddress.Addr...)
-					return errNDPNeighborEvidenceUncorrelated
-				}
+			if validationErr != nil {
+				invalidAdvertisementErr = validationErr
+				continue
 			}
-			return errNDPAdvertisementMissingLinkLayerAddress
+			hardware = hardwareAddress
+			return nil
 		}
 	})
 	if err != nil {
-		if errors.Is(err, errNDPNeighborEvidenceUncorrelated) || errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
-			return hardware, 0, err
+		if isNDPTimeout(err) && ctx.Err() == nil && invalidAdvertisementErr != nil {
+			return nil, 0, invalidAdvertisementErr
 		}
 		return nil, time.Since(started), err
 	}
 	return hardware, time.Since(started), nil
+}
+
+func validateNDPAdvertisement(message ndp.Message, controlMessage *ipv6.ControlMessage, source, target netip.Addr, iface *net.Interface) (net.HardwareAddr, error, bool) {
+	advertisement, ok := message.(*ndp.NeighborAdvertisement)
+	if !ok || !advertisement.Solicited || advertisement.TargetAddress.WithZone("") != target.WithZone("") {
+		return nil, nil, false
+	}
+	if controlMessage == nil || controlMessage.HopLimit != ndp.HopLimit || controlMessage.IfIndex != iface.Index {
+		return nil, nil, false
+	}
+	if !source.IsValid() || !source.Is6() || source.Is4In6() || source.IsUnspecified() || source.IsMulticast() {
+		return nil, nil, false
+	}
+	for _, option := range advertisement.Options {
+		linkLayerAddress, ok := option.(*ndp.LinkLayerAddress)
+		if !ok || linkLayerAddress.Direction != ndp.Target {
+			continue
+		}
+		if len(linkLayerAddress.Addr) == 0 {
+			return nil, errNDPAdvertisementMissingLinkLayerAddress, true
+		}
+		if len(iface.HardwareAddr) > 0 && len(linkLayerAddress.Addr) != len(iface.HardwareAddr) {
+			return nil, errNDPAdvertisementInvalidLinkLayerAddress, true
+		}
+		return append(net.HardwareAddr(nil), linkLayerAddress.Addr...), nil, true
+	}
+	return nil, errNDPAdvertisementMissingLinkLayerAddress, true
+}
+
+func classifyNDPTimeout(initialEntry ndpNeighborCacheEntry, initialFound bool, currentEntry ndpNeighborCacheEntry, currentFound bool, timeoutErr error) (ndpProbeResult, error) {
+	if currentFound {
+		if initialFound && initialEntry.State == currentEntry.State && bytes.Equal(initialEntry.Hardware, currentEntry.Hardware) {
+			return ndpProbeResult{Hardware: append(net.HardwareAddr(nil), initialEntry.Hardware...), CacheEntry: true}, timeoutErr
+		}
+		return uncorrelatedNDPResult(currentEntry.Hardware)
+	}
+	return ndpProbeResult{}, timeoutErr
 }
 
 func isNDPTimeout(err error) bool {
@@ -427,6 +485,9 @@ func ndpProbeFailure(err error) (string, error) {
 	}
 	if errors.Is(err, errNDPAdvertisementMissingLinkLayerAddress) {
 		return "advertisement missing link-layer address", nil
+	}
+	if errors.Is(err, errNDPAdvertisementInvalidLinkLayerAddress) {
+		return "advertisement invalid link-layer address", nil
 	}
 	if isNDPTimeout(err) {
 		return "response unconfirmed", nil

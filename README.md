@@ -103,9 +103,11 @@ Platform-specific implementations have different capabilities. RTT reports failu
 |---|---|---|---|
 | Traceroute | UDP probes with the kernel IP error queue; unprivileged. | ICMP datagram sockets; unprivileged. | System ICMP API; unprivileged. |
 | ARP | Kernel neighbor resolution through UDP and the neighbor table; no raw socket. | Raw layer-2 socket; may require elevated privileges. | Kernel neighbor resolution and IP Helper APIs; no raw socket. |
-| NDP | UDP triggers kernel neighbor discovery; matching Netlink updates are reported as uncorrelated evidence, not as confirmation. No raw socket is opened. | Raw ICMPv6 socket; may require elevated privileges. | Kernel neighbor resolution and IP Helper APIs; no raw socket. |
+| NDP | Sends and observes Neighbor Discovery messages through a raw ICMPv6 socket; may require root or `CAP_NET_RAW`. | Sends and observes Neighbor Discovery messages through a raw ICMPv6 socket; may require elevated privileges. | Sends and observes Neighbor Discovery messages through a raw ICMPv6 socket; may require Administrator privileges. |
 
-**NDP timeouts are unconfirmed, not proof that a neighbor is offline.** The result says no fresh NDP confirmation was observed before the deadline; it does not claim that a cache entry caused the timeout. Linux neighbor notifications, Windows neighbor-table changes, and solicited macOS Neighbor Advertisements cannot be uniquely tied to the current probe; they are reported as unconfirmed evidence, without RTT or received count. On Linux, after a timeout RTT checks for a MAC-bearing neighbor-table entry in a recognized cache state; when found, the result is marked `[CACHE]` in blue and includes its MAC, but has no RTT and is not counted as received. Windows compares the table before and during the probe; only an unchanged pre-existing entry remaining at timeout is reported as `[CACHE]`. A newly appearing or changed Windows entry, including one found only in a cache state, is unconfirmed evidence rather than a response or cache hit. If no cache entry can be identified, the result remains unconfirmed without `[CACHE]`. macOS does not infer cache status; a matching Neighbor Advertisement without a Target Link-Layer Address is separately reported as missing that address, never as success. With `--cisco`, cached information is represented by a blue `C` marker. Color follows terminal/`NO_COLOR` detection. To troubleshoot, try another IPv6 neighbor on the same link or wait for an existing cache entry to expire. There is no universal wait time: the operating system and network settings determine the entry's lifetime. macOS ARP/NDP may require administrator/root privileges because those backends use raw sockets.
+**NDP reports a valid response observed after its own Neighbor Solicitation, not proof of exclusive causality.** A Neighbor Advertisement has no per-probe identifier, so another process or host activity can produce indistinguishable evidence; the reported RTT measures time until the matching Advertisement is observed. A response must be solicited, name the requested target, arrive on the selected interface with IPv6 hop limit 255, and contain a target link-layer address compatible with that interface. A missing or invalid address is not a successful reply. NDP timeouts are unconfirmed, not proof that a neighbor is offline. Linux and Windows mark `[CACHE]` in blue only when the same MAC address and neighbor state are observed both before and after the probe; a new or changed table entry alone is unconfirmed evidence, without RTT or received count. macOS does not infer cache status. With `--cisco`, a pre-existing cache entry is represented by a blue `C` marker. Color follows terminal/`NO_COLOR` detection. NDP requires raw ICMPv6 socket access, which may require elevated privileges. NDP needs a directly connected IPv6 neighbor and interface; it does not require an IPv6 default route or gateway.
+
+NDP is distinct from ICMPv6 Echo and does not rely on Echo replies, but host firewalls or network policy can still filter Neighbor Discovery traffic.
 
 For IPv6 link-local traceroute targets, include a zone such as `fe80::1%eth0` or supply `--interface`. If both are given, they must identify the same interface. Traceroute applies the requested interface on Linux, macOS, and Windows; an unsupported bind or missing source address is an explicit error.
 
@@ -153,19 +155,19 @@ go mod tidy -diff
 
 The CI workflow also runs `govulncheck` on Linux x64. The standard tests use deterministic helpers and loopback; they do not require external Internet access, a physical neighbor, or elevated privileges. The native GitHub Actions matrix covers Linux x64/ARM64, Windows x64/ARM64, macOS Apple Silicon, and macOS Intel. The race detector, module checks, and vulnerability check run on Linux x64.
 
-### Optional Linux neighbor integration tests
+### Optional neighbor integration tests
 
-These opt-in tests contact a real IPv4/IPv6 neighbor. Run them as an ordinary unprivileged user—never with `sudo`—and set an address on the same link. NDP needs a directly connected IPv6 neighbor and interface; it does not require an IPv6 default route or gateway:
+These opt-in tests contact a real IPv4/IPv6 neighbor. The ARP test can run as an ordinary user. NDP opens a raw ICMPv6 socket and may require root/`sudo` on Linux and macOS or an Administrator shell on Windows; use a directly connected IPv6 neighbor and interface (no default route or gateway is needed):
 
 ```bash
 RTT_ARP_TEST_TARGET=192.168.1.1 RTT_ARP_TEST_INTERFACE=wlan0 \
   go test -count=1 -tags=integration ./internal -run '^TestARPIntegrationToConfiguredNeighbor$' -v
 
-RTT_NDP_TEST_TARGET='fe80::1%wlan0' RTT_NDP_TEST_INTERFACE=wlan0 \
-  go test -count=1 -tags=integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$' -v
+sudo env RTT_NDP_TEST_TARGET='fe80::1%wlan0' RTT_NDP_TEST_INTERFACE=wlan0 \
+  RTT_NDP_TEST_EXPECT=response "$(command -v go)" test -count=1 -tags=integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$' -v
 ```
 
-For NDP, a pre-existing usable cache entry can suppress a fresh kernel update. In that case the test verifies that RTT does not misreport the cached entry as a new reply; a fresh successful Neighbor Advertisement is not guaranteed by this unprivileged backend.
+The integration test requires an actual matching Neighbor Advertisement for `RTT_NDP_TEST_EXPECT=response`; a skip or missing neighbor does not count as validation. The response is observable but cannot be proven to have been caused exclusively by this probe.
 
 ## Gitflow and GitHub Actions
 

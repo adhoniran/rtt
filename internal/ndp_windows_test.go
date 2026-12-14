@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-func TestWindowsNDPMessageSizeIsUnknown(t *testing.T) {
+func TestWindowsNDPMessageSizeIsKnown(t *testing.T) {
 	iface := &net.Interface{HardwareAddr: net.HardwareAddr{0, 1, 2, 3, 4, 5}}
 	size, known := ndpMessageSize(iface)
-	if known || size != 0 {
-		t.Fatalf("ndpMessageSize() = (%d, %t), want an unknown size", size, known)
+	if !known || size <= 0 {
+		t.Fatalf("ndpMessageSize() = (%d, %t), want a known positive size", size, known)
 	}
 }

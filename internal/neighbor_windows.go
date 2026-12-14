@@ -6,7 +6,6 @@
 package internal
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -49,15 +48,6 @@ type mibIPNetRow2 struct {
 var getIPNetEntry2Proc = windows.NewLazySystemDLL("iphlpapi.dll").NewProc("GetIpNetEntry2")
 
 func windowsProbeNeighbor(ctx context.Context, iface *net.Interface, localIP, target netip.Addr, timeout time.Duration) (hardware net.HardwareAddr, rtt time.Duration, err error) {
-	result, err := windowsProbeNeighborWithCacheInfo(ctx, iface, localIP, target, timeout, false)
-	return result.Hardware, result.RTT, err
-}
-
-func windowsProbeNDPNeighbor(ctx context.Context, iface *net.Interface, localIP, target netip.Addr, timeout time.Duration) (ndpProbeResult, error) {
-	return windowsProbeNeighborWithCacheInfo(ctx, iface, localIP, target, timeout, true)
-}
-
-func windowsProbeNeighborWithCacheInfo(ctx context.Context, iface *net.Interface, localIP, target netip.Addr, timeout time.Duration, identifyCachedEntry bool) (result ndpProbeResult, err error) {
 	started := time.Now()
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -76,22 +66,13 @@ func windowsProbeNeighborWithCacheInfo(ctx context.Context, iface *net.Interface
 			remoteZone = iface.Name
 		}
 	}
-	var initialHardware net.HardwareAddr
-	var initialFound bool
-	lookupCachedNeighbor := windowsNDPNeighborCacheAddress
-	if identifyCachedEntry {
-		initialHardware, initialFound, err = lookupCachedNeighbor(target, iface.Index)
-		if err != nil {
-			return result, err
-		}
-	}
 	connection, err := net.DialUDP(network, &net.UDPAddr{IP: net.IP(localIP.AsSlice()), Zone: localZone}, &net.UDPAddr{
 		IP:   net.IP(target.AsSlice()),
 		Port: 9,
 		Zone: remoteZone,
 	})
 	if err != nil {
-		return result, fmt.Errorf("open kernel-managed neighbor probe: %w", err)
+		return nil, 0, fmt.Errorf("open kernel-managed neighbor probe: %w", err)
 	}
 	defer func() {
 		if closeErr := connection.Close(); closeErr != nil {
@@ -99,54 +80,30 @@ func windowsProbeNeighborWithCacheInfo(ctx context.Context, iface *net.Interface
 		}
 	}()
 	if _, err := writeWithContext(ctx, connection, []byte{0}, timeout); err != nil {
-		return result, fmt.Errorf("send kernel-managed neighbor probe: %w", err)
+		return nil, 0, fmt.Errorf("send kernel-managed neighbor probe: %w", err)
 	}
 
-	return windowsObserveNeighbor(ctx, started, timeout, target, iface.Index, identifyCachedEntry, initialHardware, initialFound, windowsNeighborAddress, lookupCachedNeighbor)
+	return windowsObserveNeighbor(ctx, started, timeout, target, iface.Index, windowsNeighborAddress)
 }
 
 type windowsNeighborLookup func(netip.Addr, int) (net.HardwareAddr, bool, error)
 
-func windowsObserveNeighbor(ctx context.Context, started time.Time, timeout time.Duration, target netip.Addr, interfaceIndex int, identifyCachedEntry bool, initialHardware net.HardwareAddr, initialFound bool, lookupNeighbor, lookupCachedNeighbor windowsNeighborLookup) (ndpProbeResult, error) {
+func windowsObserveNeighbor(ctx context.Context, started time.Time, timeout time.Duration, target netip.Addr, interfaceIndex int, lookupNeighbor windowsNeighborLookup) (net.HardwareAddr, time.Duration, error) {
 	deadline := time.Now().Add(timeout)
-	cachedEntryPresent := initialFound
-	cachedHardware := initialHardware
-	cacheEntryDisappeared := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return ndpProbeResult{}, err
+			return nil, 0, err
 		}
 		hardware, found, err := lookupNeighbor(target, interfaceIndex)
 		if err != nil {
-			return ndpProbeResult{}, err
+			return nil, 0, err
 		}
 		if found {
-			if !identifyCachedEntry {
-				return ndpProbeResult{Hardware: hardware, RTT: time.Since(started)}, nil
-			}
-			if result, changed := windowsNDPEntryChangeResult(initialHardware, initialFound, cacheEntryDisappeared, hardware); changed {
-				return result, errNDPNeighborEvidenceUncorrelated
-			}
-		}
-		if identifyCachedEntry {
-			previouslyCached := cachedEntryPresent
-			cachedHardware, cachedEntryPresent, err = lookupCachedNeighbor(target, interfaceIndex)
-			if err != nil {
-				return ndpProbeResult{}, err
-			}
-			if !cachedEntryPresent && (initialFound || previouslyCached) {
-				cacheEntryDisappeared = true
-			}
-			if result, evidenceErr, changed := windowsNDPEntryEvidenceResult(initialHardware, initialFound, cacheEntryDisappeared, cachedHardware); changed {
-				return result, evidenceErr
-			}
+			return hardware, time.Since(started), nil
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			if identifyCachedEntry && cachedEntryPresent {
-				return ndpProbeResult{Hardware: cachedHardware, CacheEntry: true}, os.ErrDeadlineExceeded
-			}
-			return ndpProbeResult{}, os.ErrDeadlineExceeded
+			return nil, 0, os.ErrDeadlineExceeded
 		}
 		wait := 20 * time.Millisecond
 		if remaining < wait {
@@ -161,65 +118,62 @@ func windowsObserveNeighbor(ctx context.Context, started time.Time, timeout time
 				default:
 				}
 			}
-			return ndpProbeResult{}, ctx.Err()
+			return nil, 0, ctx.Err()
 		case <-timer.C:
 		}
 	}
-}
-
-func windowsNDPEntryChangeResult(initialHardware net.HardwareAddr, initialFound, cacheEntryDisappeared bool, currentHardware net.HardwareAddr) (ndpProbeResult, bool) {
-	if len(currentHardware) == 0 || (initialFound && !cacheEntryDisappeared && bytes.Equal(currentHardware, initialHardware)) {
-		return ndpProbeResult{}, false
-	}
-	return ndpProbeResult{Hardware: append(net.HardwareAddr(nil), currentHardware...)}, true
-}
-
-func windowsNDPEntryEvidenceResult(initialHardware net.HardwareAddr, initialFound, cacheEntryDisappeared bool, currentHardware net.HardwareAddr) (ndpProbeResult, error, bool) {
-	result, changed := windowsNDPEntryChangeResult(initialHardware, initialFound, cacheEntryDisappeared, currentHardware)
-	if !changed {
-		return ndpProbeResult{}, nil, false
-	}
-	return result, errNDPNeighborEvidenceUncorrelated, true
 }
 
 func windowsNeighborAddress(target netip.Addr, interfaceIndex int) (net.HardwareAddr, bool, error) {
 	return windowsNeighborAddressWithCacheState(target, interfaceIndex, false)
 }
 
-func windowsNDPNeighborCacheAddress(target netip.Addr, interfaceIndex int) (net.HardwareAddr, bool, error) {
-	return windowsNeighborAddressWithCacheState(target, interfaceIndex, true)
+func windowsNeighborAddressWithCacheState(target netip.Addr, interfaceIndex int, includeCachedStates bool) (net.HardwareAddr, bool, error) {
+	entry, found, err := windowsNeighborEntryWithCacheState(target, interfaceIndex, includeCachedStates)
+	return entry.Hardware, found, err
 }
 
-func windowsNeighborAddressWithCacheState(target netip.Addr, interfaceIndex int, includeCachedStates bool) (net.HardwareAddr, bool, error) {
+func windowsNDPNeighborCacheEntry(target netip.Addr, interfaceIndex int) (ndpNeighborCacheEntry, bool, error) {
+	return windowsNeighborEntryWithCacheState(target, interfaceIndex, true)
+}
+
+func windowsNeighborEntryWithCacheState(target netip.Addr, interfaceIndex int, includeCachedStates bool) (ndpNeighborCacheEntry, bool, error) {
 	row, err := makeWindowsNeighborRow(target, interfaceIndex)
 	if err != nil {
-		return nil, false, err
+		return ndpNeighborCacheEntry{}, false, err
 	}
 	if err := getIPNetEntry2Proc.Find(); err != nil {
-		return nil, false, fmt.Errorf("find GetIpNetEntry2: %w", err)
+		return ndpNeighborCacheEntry{}, false, fmt.Errorf("find GetIpNetEntry2: %w", err)
 	}
 	status, _, _ := getIPNetEntry2Proc.Call(uintptr(unsafe.Pointer(&row)))
 	runtime.KeepAlive(&row)
 	if status == windowsNeighborNotFound {
-		return nil, false, nil
+		return ndpNeighborCacheEntry{}, false, nil
 	}
 	if status != 0 {
-		return nil, false, fmt.Errorf("GetIpNetEntry2 returned Windows error %d", status)
+		return ndpNeighborCacheEntry{}, false, fmt.Errorf("GetIpNetEntry2 returned Windows error %d", status)
 	}
+	return windowsNeighborEntryFromRow(row, includeCachedStates)
+}
+
+func windowsNeighborEntryFromRow(row mibIPNetRow2, includeCachedStates bool) (ndpNeighborCacheEntry, bool, error) {
 	if includeCachedStates && !windowsNeighborStateHasCachedAddress(row.state) {
-		return nil, false, nil
+		return ndpNeighborCacheEntry{}, false, nil
 	}
 	if !includeCachedStates && row.state != windowsNeighborReachable && row.state != windowsNeighborPermanent {
-		return nil, false, nil
+		return ndpNeighborCacheEntry{}, false, nil
 	}
 	length := int(row.physicalAddressLength)
 	if length == 0 {
-		return nil, false, nil
+		return ndpNeighborCacheEntry{}, false, nil
 	}
 	if length > len(row.physicalAddress) {
-		return nil, false, fmt.Errorf("GetIpNetEntry2 returned invalid physical address length %d", length)
+		return ndpNeighborCacheEntry{}, false, fmt.Errorf("GetIpNetEntry2 returned invalid physical address length %d", length)
 	}
-	return append(net.HardwareAddr(nil), row.physicalAddress[:length]...), true, nil
+	return ndpNeighborCacheEntry{
+		Hardware: append(net.HardwareAddr(nil), row.physicalAddress[:length]...),
+		State:    row.state,
+	}, true, nil
 }
 
 func windowsNeighborStateHasCachedAddress(state uint32) bool {

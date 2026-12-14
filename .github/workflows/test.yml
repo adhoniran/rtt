@@ -80,7 +80,7 @@ jobs:
         include:
           - platform: Linux veth
             runner: ubuntu-latest
-          - platform: Windows neighbor table
+          - platform: Windows raw NDP
             runner: windows-latest
           - platform: macOS Apple Silicon
             runner: macos-latest
@@ -110,20 +110,20 @@ jobs:
           sudo sysctl -w net.ipv6.conf.ndp-host.accept_dad=0
           sudo ip netns exec ndp-test sysctl -w net.ipv6.conf.all.accept_dad=0
           sudo ip netns exec ndp-test sysctl -w net.ipv6.conf.ndp-peer.accept_dad=0
-          sudo ip -6 addr add fd24:24::1/64 dev ndp-host
+          sudo ip -6 addr add fd24:24::1/64 dev ndp-host nodad
           sudo ip netns exec ndp-test ip link set ndp-peer up
-          sudo ip netns exec ndp-test ip -6 addr add fd24:24::2/64 dev ndp-peer
+          sudo ip netns exec ndp-test ip -6 addr add fd24:24::2/64 dev ndp-peer nodad
           sleep 1
 
       - name: Exercise Linux response, timeout, and cache paths
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          RTT_NDP_TEST_TARGET=fd24:24::2 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=uncorrelated go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          sudo env RTT_NDP_TEST_TARGET=fd24:24::2 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=response "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
           sudo ip -6 neigh flush to fd24:24::3 dev ndp-host || true
-          RTT_NDP_TEST_TARGET=fd24:24::3 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1500 go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          sudo env RTT_NDP_TEST_TARGET=fd24:24::3 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1500 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
           sudo ip -6 neigh replace fd24:24::4 lladdr 02:00:00:00:00:04 nud stale dev ndp-host
-          RTT_NDP_TEST_TARGET=fd24:24::4 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=cache RTT_NDP_TEST_TIMEOUT_MS=200 go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          sudo env RTT_NDP_TEST_TARGET=fd24:24::4 RTT_NDP_TEST_INTERFACE=ndp-host RTT_NDP_TEST_EXPECT=cache RTT_NDP_TEST_TIMEOUT_MS=200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
 
       - name: Configure Windows unreachable link-local target
         if: runner.os == 'Windows'
@@ -150,7 +150,7 @@ jobs:
           echo 'RTT_NDP_TEST_EXPECT=timeout' >> "$GITHUB_ENV"
           echo 'RTT_NDP_TEST_TIMEOUT_MS=1200' >> "$GITHUB_ENV"
 
-      - name: Exercise Windows neighbor lookup loop
+      - name: Exercise Windows raw NDP timeout
         if: runner.os == 'Windows'
         run: go test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
 
@@ -178,4 +178,4 @@ jobs:
       - name: Exercise macOS raw NDP local-neighbor response
         if: runner.os == 'macOS'
         shell: bash
-        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_LOCAL_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_LOCAL_INTERFACE" RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_LOCAL_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_LOCAL_INTERFACE" RTT_NDP_TEST_EXPECT=response RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'

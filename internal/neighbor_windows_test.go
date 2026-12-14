@@ -47,96 +47,46 @@ func TestMakeWindowsNeighborRowLayoutAndIPv4Address(t *testing.T) {
 	}
 }
 
-func TestWindowsNDPEntryChangesAreUnconfirmed(t *testing.T) {
-	initial := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
-	changed := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x66}
-	for _, test := range []struct {
-		name                  string
-		initialFound          bool
-		cacheEntryDisappeared bool
-		currentHardware       net.HardwareAddr
-		want                  bool
-	}{
-		{name: "newly observed entry", currentHardware: initial, want: true},
-		{name: "unchanged pre-existing cache", initialFound: true, currentHardware: initial, want: false},
-		{name: "changed hardware address", initialFound: true, currentHardware: changed, want: true},
-		{name: "entry disappeared then returned", initialFound: true, cacheEntryDisappeared: true, currentHardware: initial, want: true},
-		{name: "still absent", initialFound: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			result, evidenceErr, changed := windowsNDPEntryEvidenceResult(initial, test.initialFound, test.cacheEntryDisappeared, test.currentHardware)
-			if changed != test.want {
-				t.Fatalf("windowsNDPEntryEvidenceResult() changed = %t, want %t", changed, test.want)
-			}
-			if !changed {
-				if evidenceErr != nil {
-					t.Fatalf("windowsNDPEntryEvidenceResult() error = %v, want nil", evidenceErr)
-				}
-				return
-			}
-			if !errors.Is(evidenceErr, errNDPNeighborEvidenceUncorrelated) {
-				t.Fatalf("windowsNDPEntryEvidenceResult() error = %v, want uncorrelated neighbor evidence", evidenceErr)
-			}
-			if result.Hardware.String() != test.currentHardware.String() || result.RTT != 0 || result.CacheEntry {
-				t.Errorf("changed neighbor result = %+v, want MAC only without RTT/cache", result)
-			}
-			if outcome, probeErr := ndpProbeFailure(evidenceErr); outcome != "neighbor evidence unconfirmed" || probeErr != nil {
-				t.Errorf("ndpProbeFailure() = (%q, %v), want unconfirmed evidence", outcome, probeErr)
-			}
-		})
-	}
-}
-
 func TestWindowsObserveNeighborTransitions(t *testing.T) {
-	initial := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
-	changed := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x66}
+	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 	target := netip.MustParseAddr("fe80::2")
 	for _, test := range []struct {
-		name             string
-		ctx              context.Context
-		initialHardware  net.HardwareAddr
-		initialFound     bool
-		neighborHardware net.HardwareAddr
-		neighborFound    bool
-		cachedHardware   net.HardwareAddr
-		cachedFound      bool
-		wantHardware     net.HardwareAddr
-		wantCache        bool
-		wantError        error
+		name         string
+		ctx          context.Context
+		hardware     net.HardwareAddr
+		found        bool
+		timeout      time.Duration
+		wantHardware net.HardwareAddr
+		wantError    error
+		wantRTT      bool
 	}{
-		{name: "new neighbor is unconfirmed", neighborHardware: initial, neighborFound: true, wantHardware: initial, wantError: errNDPNeighborEvidenceUncorrelated},
-		{name: "changed neighbor is unconfirmed", initialHardware: initial, initialFound: true, neighborHardware: changed, neighborFound: true, wantHardware: changed, wantError: errNDPNeighborEvidenceUncorrelated},
-		{name: "changed cache-only entry is unconfirmed", initialHardware: initial, initialFound: true, cachedHardware: changed, cachedFound: true, wantHardware: changed, wantError: errNDPNeighborEvidenceUncorrelated},
-		{name: "unchanged pre-existing entry is cache at timeout", initialHardware: initial, initialFound: true, cachedHardware: initial, cachedFound: true, wantHardware: initial, wantCache: true, wantError: os.ErrDeadlineExceeded},
-		{name: "absent entry times out without cache", wantError: os.ErrDeadlineExceeded},
-		{name: "canceled probe remains canceled", ctx: canceledWindowsProbeContext(), wantError: context.Canceled},
+		{name: "reachable neighbor", hardware: hardware, found: true, timeout: time.Second, wantHardware: hardware, wantRTT: true},
+		{name: "absent neighbor times out", timeout: 0, wantError: os.ErrDeadlineExceeded},
+		{name: "canceled probe remains canceled", ctx: canceledWindowsProbeContext(), timeout: time.Second, wantError: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := test.ctx
 			if ctx == nil {
 				ctx = context.Background()
 			}
-			lookup := func(hardware net.HardwareAddr, found bool) windowsNeighborLookup {
-				return func(gotTarget netip.Addr, interfaceIndex int) (net.HardwareAddr, bool, error) {
-					if gotTarget != target || interfaceIndex != 7 {
-						t.Fatalf("neighbor lookup target = %s on interface %d, want %s on interface 7", gotTarget, interfaceIndex, target)
-					}
-					return hardware, found, nil
+			lookup := func(gotTarget netip.Addr, interfaceIndex int) (net.HardwareAddr, bool, error) {
+				if gotTarget != target || interfaceIndex != 7 {
+					t.Fatalf("neighbor lookup target = %s on interface %d, want %s on interface 7", gotTarget, interfaceIndex, target)
 				}
+				return test.hardware, test.found, nil
 			}
-			result, err := windowsObserveNeighbor(ctx, time.Now(), 0, target, 7, true, test.initialHardware, test.initialFound,
-				lookup(test.neighborHardware, test.neighborFound), lookup(test.cachedHardware, test.cachedFound))
+			gotHardware, rtt, err := windowsObserveNeighbor(ctx, time.Now(), test.timeout, target, 7, lookup)
 			if !errors.Is(err, test.wantError) {
 				t.Fatalf("windowsObserveNeighbor() error = %v, want %v", err, test.wantError)
 			}
-			if result.Hardware.String() != test.wantHardware.String() || result.CacheEntry != test.wantCache || result.RTT != 0 {
-				t.Errorf("windowsObserveNeighbor() result = %+v, want hardware %s, cache=%t, zero RTT", result, test.wantHardware, test.wantCache)
+			if gotHardware.String() != test.wantHardware.String() || (rtt > 0) != test.wantRTT {
+				t.Errorf("windowsObserveNeighbor() = (%s, %s), want hardware %s, positive RTT=%t", gotHardware, rtt, test.wantHardware, test.wantRTT)
 			}
 		})
 	}
 }
 
-func TestWindowsObserveNeighborPollsForNewEvidence(t *testing.T) {
+func TestWindowsObserveNeighborPollsForARPResolution(t *testing.T) {
 	target := netip.MustParseAddr("fe80::2")
 	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 	lookupCount := 0
@@ -150,58 +100,30 @@ func TestWindowsObserveNeighborPollsForNewEvidence(t *testing.T) {
 		}
 		return hardware, true, nil
 	}
-	lookupCachedNeighbor := func(netip.Addr, int) (net.HardwareAddr, bool, error) {
-		return nil, false, nil
-	}
-
-	result, err := windowsObserveNeighbor(context.Background(), time.Now(), time.Second, target, 7, true, nil, false, lookupNeighbor, lookupCachedNeighbor)
-	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
-		t.Fatalf("windowsObserveNeighbor() error = %v, want uncorrelated neighbor evidence", err)
+	gotHardware, rtt, err := windowsObserveNeighbor(context.Background(), time.Now(), time.Second, target, 7, lookupNeighbor)
+	if err != nil {
+		t.Fatalf("windowsObserveNeighbor() error = %v, want ARP resolution", err)
 	}
 	if lookupCount != 2 {
 		t.Fatalf("neighbor lookup count = %d, want 2 polls", lookupCount)
 	}
-	if result.Hardware.String() != hardware.String() || result.RTT != 0 || result.CacheEntry {
-		t.Fatalf("windowsObserveNeighbor() result = %+v, want unconfirmed MAC without RTT/cache", result)
+	if gotHardware.String() != hardware.String() || rtt <= 0 {
+		t.Fatalf("windowsObserveNeighbor() = (%s, %s), want resolved MAC and positive RTT", gotHardware, rtt)
 	}
 }
 
 func TestWindowsObserveNeighborPropagatesLookupErrors(t *testing.T) {
 	target := netip.MustParseAddr("fe80::2")
 	lookupErr := errors.New("neighbor lookup failed")
-	for _, test := range []struct {
-		name             string
-		lookupNeighbor   windowsNeighborLookup
-		lookupCacheEntry windowsNeighborLookup
-	}{
-		{
-			name: "neighbor lookup",
-			lookupNeighbor: func(netip.Addr, int) (net.HardwareAddr, bool, error) {
-				return nil, false, lookupErr
-			},
-			lookupCacheEntry: func(netip.Addr, int) (net.HardwareAddr, bool, error) {
-				return nil, false, nil
-			},
-		},
-		{
-			name: "cache lookup",
-			lookupNeighbor: func(netip.Addr, int) (net.HardwareAddr, bool, error) {
-				return nil, false, nil
-			},
-			lookupCacheEntry: func(netip.Addr, int) (net.HardwareAddr, bool, error) {
-				return nil, false, lookupErr
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			result, err := windowsObserveNeighbor(context.Background(), time.Now(), 0, target, 7, true, nil, false, test.lookupNeighbor, test.lookupCacheEntry)
-			if !errors.Is(err, lookupErr) {
-				t.Fatalf("windowsObserveNeighbor() error = %v, want lookup error", err)
-			}
-			if len(result.Hardware) != 0 || result.RTT != 0 || result.CacheEntry {
-				t.Fatalf("windowsObserveNeighbor() result = %+v, want empty result", result)
-			}
-		})
+	lookupNeighbor := func(netip.Addr, int) (net.HardwareAddr, bool, error) {
+		return nil, false, lookupErr
+	}
+	gotHardware, rtt, err := windowsObserveNeighbor(context.Background(), time.Now(), 0, target, 7, lookupNeighbor)
+	if !errors.Is(err, lookupErr) {
+		t.Fatalf("windowsObserveNeighbor() error = %v, want lookup error", err)
+	}
+	if len(gotHardware) != 0 || rtt != 0 {
+		t.Fatalf("windowsObserveNeighbor() = (%s, %s), want empty result", gotHardware, rtt)
 	}
 }
 
@@ -228,6 +150,20 @@ func TestWindowsNeighborStateHasCachedAddress(t *testing.T) {
 		if got := windowsNeighborStateHasCachedAddress(test.state); got != test.want {
 			t.Errorf("windowsNeighborStateHasCachedAddress(%d) = %t, want %t", test.state, got, test.want)
 		}
+	}
+}
+
+func TestWindowsNeighborCacheEntryPreservesState(t *testing.T) {
+	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
+	row := mibIPNetRow2{state: windowsNeighborStale, physicalAddressLength: uint32(len(hardware))}
+	copy(row.physicalAddress[:], hardware)
+
+	entry, found, err := windowsNeighborEntryFromRow(row, true)
+	if err != nil {
+		t.Fatalf("windowsNeighborEntryFromRow() error = %v", err)
+	}
+	if !found || entry.Hardware.String() != hardware.String() || entry.State != windowsNeighborStale {
+		t.Fatalf("cache entry = %+v, found=%t; want MAC %s and stale state", entry, found, hardware)
 	}
 }
 
