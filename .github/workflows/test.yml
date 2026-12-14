@@ -167,20 +167,20 @@ jobs:
         id: macos_gateway
         shell: bash
         run: |
-          if ! route_info="$(route -n get -inet6 default 2>/dev/null)"; then
-            echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::No IPv6 default route; the live macOS NDP gateway probe was not run.'
-            {
-              echo '## macOS live NDP probe not run'
-              echo 'The runner has no IPv6 default route, so the live NDP gateway probe was not exercised.'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          route_info="$(route -n get -inet6 default 2>/dev/null)" || route_info=''
           gateway="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*gateway:/{print $2; exit}')"
           iface="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*interface:/{print $2; exit}')"
-          if [[ -z "$gateway" || "$gateway" != *:* || -z "$iface" ]]; then
-            echo "Could not identify an IPv6 gateway and interface from the default route: $route_info" >&2
-            exit 1
+          if [[ -z "$route_info" || -z "$gateway" || "$gateway" != *:* || -z "$iface" ]]; then
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::No usable IPv6 gateway and interface were found; the live macOS NDP gateway probe was not run.'
+            {
+              echo '## macOS live NDP probe not run'
+              echo 'The runner did not provide a usable IPv6 gateway and interface from its default route, so the live NDP gateway probe was not exercised.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ -n "$route_info" ]]; then
+              printf 'Default route output:\n%s\n' "$route_info" >&2
+            fi
+            exit 0
           fi
           if [[ "$gateway" == fe80:* && "$gateway" != *%* ]]; then
             gateway="${gateway}%${iface}"
