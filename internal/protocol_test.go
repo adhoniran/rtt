@@ -214,12 +214,41 @@ func TestTCPProbeSendsCustomPayloadAndSummarizesSuccess(t *testing.T) {
 	}
 	events := reporter.snapshot()
 	result, ok := findProbeEvent(events, ProbeResult)
-	if !ok || result.Outcome != "connected" || !result.Success || result.Sequence != 1 || result.RTT <= 0 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "TCP payload" || !result.SizeKnown {
+	if !ok || result.Outcome != "connected" || !result.Success || result.Sequence != 1 || result.SizeBytes != len(cfg.Payload) || result.SizeKind != "TCP payload" || !result.SizeKnown {
 		t.Fatalf("TCP result event = %+v, want successful connected probe", result)
 	}
 	finished, ok := findProbeEvent(events, ProbeFinished)
 	if !ok || finished.Summary.Attempted != 1 || finished.Summary.Received != 1 || !finished.Summary.HasRTT || finished.Summary.HasJitter {
 		t.Fatalf("TCP completion event = %+v, want 1/1 RTT summary without a jitter pair", finished)
+	}
+}
+
+func TestTCPProbeMeasuresDialDurationDeterministically(t *testing.T) {
+	client, peer := net.Pipe()
+	t.Cleanup(func() {
+		if err := peer.Close(); err != nil {
+			t.Errorf("close test peer: %v", err)
+		}
+	})
+	dialer := tcpDialerFunc(func(context.Context, string, string) (net.Conn, error) {
+		return client, nil
+	})
+	started := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	nowCalls := 0
+	now := func() time.Time {
+		nowCalls++
+		return started.Add(time.Duration(nowCalls-1) * 5 * time.Millisecond)
+	}
+
+	result, conn := runTCPProbeWithClock(context.Background(), dialer, "tcp4", "127.0.0.1:443", 1, nil, time.Second, now)
+	if conn != client {
+		t.Fatalf("runTCPProbeWithClock() connection = %v, want test connection", conn)
+	}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close test connection: %v", err)
+	}
+	if result.Outcome != "connected" || !result.Success || result.RTT != 5*time.Millisecond {
+		t.Fatalf("TCP result = %+v, want successful probe with 5ms dial duration", result)
 	}
 }
 

@@ -24,7 +24,7 @@ type darwinNDPConn struct {
 }
 
 func newNDPProber(iface *net.Interface, localIP netip.Addr) (ndpProber, netip.Addr, error) {
-	conn, err := icmp.ListenPacket("ip6:ipv6-icmp", localIP.String())
+	conn, err := icmp.ListenPacket("ip6:ipv6-icmp", darwinNDPListenAddress(localIP, iface))
 	if err != nil {
 		return nil, netip.Addr{}, fmt.Errorf("open raw ICMPv6 NDP socket: %w; %s", err, Platform.PrivilegeHint())
 	}
@@ -47,6 +47,13 @@ func newNDPProber(iface *net.Interface, localIP netip.Addr) (ndpProber, netip.Ad
 	}
 	client := &darwinNDPConn{conn: conn, packet: packet, iface: iface, source: localIP}
 	return &nativeNDPProber{client: client, iface: iface}, localIP, nil
+}
+
+func darwinNDPListenAddress(localIP netip.Addr, iface *net.Interface) string {
+	if localIP.IsLinkLocalUnicast() && localIP.Zone() == "" {
+		localIP = localIP.WithZone(iface.Name)
+	}
+	return localIP.String()
 }
 
 func (c *darwinNDPConn) SetReadDeadline(deadline time.Time) error {

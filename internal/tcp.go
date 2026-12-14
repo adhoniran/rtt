@@ -123,9 +123,13 @@ func runTCPWithDialer(ctx context.Context, cfg *AppConfig, reporter ProbeReporte
 }
 
 func runTCPProbe(ctx context.Context, dialer tcpContextDialer, network, address string, sequence int, payload []byte, timeout time.Duration) (ProbeEvent, net.Conn) {
-	start := time.Now()
+	return runTCPProbeWithClock(ctx, dialer, network, address, sequence, payload, timeout, time.Now)
+}
+
+func runTCPProbeWithClock(ctx context.Context, dialer tcpContextDialer, network, address string, sequence int, payload []byte, timeout time.Duration, now func() time.Time) (ProbeEvent, net.Conn) {
+	start := now()
 	conn, err := dialer.DialContext(ctx, network, address)
-	duration := time.Since(start)
+	duration := now().Sub(start)
 	if err != nil {
 		return ProbeEvent{
 			Kind: ProbeResult, Protocol: "TCP", Target: formatProbeTargetFromError(address, err),
