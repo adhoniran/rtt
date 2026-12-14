@@ -162,16 +162,28 @@ jobs:
         shell: bash
         run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_TEST_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
 
-      - name: Try live NDP exchange over macOS feth
+      - name: Configure macOS IPv6 gateway target
         if: runner.os == 'macOS'
-        continue-on-error: true
         shell: bash
         run: |
-          sudo ifconfig feth0 create
-          sudo ifconfig feth1 create
-          sudo ifconfig feth0 peer feth1
-          sudo ifconfig feth0 up
-          sudo ifconfig feth1 up
-          sudo ifconfig feth0 inet6 fd24:24:24::1 prefixlen 64
-          sudo ifconfig feth1 inet6 fd24:24:24::2 prefixlen 64
-          sudo env RTT_NDP_TEST_TARGET=fd24:24:24::2%feth0 RTT_NDP_TEST_INTERFACE=feth0 RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=2000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+          route_info="$(route -n get -inet6 default 2>/dev/null)" || {
+            echo 'No IPv6 default route; cannot exercise live NDP against a gateway.' >&2
+            exit 1
+          }
+          gateway="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*gateway:/{print $2; exit}')"
+          iface="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*interface:/{print $2; exit}')"
+          if [[ -z "$gateway" || "$gateway" != *:* || -z "$iface" ]]; then
+            echo "Could not identify an IPv6 gateway and interface from the default route: $route_info" >&2
+            exit 1
+          fi
+          if [[ "$gateway" == fe80:* && "$gateway" != *%* ]]; then
+            gateway="${gateway}%${iface}"
+          fi
+          echo "Using IPv6 gateway $gateway on interface $iface for the live NDP probe."
+          echo "RTT_NDP_GATEWAY_TARGET=$gateway" >> "$GITHUB_ENV"
+          echo "RTT_NDP_GATEWAY_INTERFACE=$iface" >> "$GITHUB_ENV"
+
+      - name: Exercise macOS raw NDP gateway response
+        if: runner.os == 'macOS'
+        shell: bash
+        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_GATEWAY_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_GATEWAY_INTERFACE" RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
