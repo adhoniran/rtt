@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -92,11 +93,34 @@ func TestWaitLinuxNDPNotificationClassifiesMatchingNetlinkEvidence(t *testing.T)
 	}
 
 	got, err := waitLinuxNDPNotification(context.Background(), sockets[0], 7, target, time.Now().Add(time.Second))
-	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
-		t.Fatalf("waitLinuxNDPNotification() error = %v, want uncorrelated neighbor evidence", err)
+	if err != nil {
+		t.Fatalf("waitLinuxNDPNotification() error = %v, want matching neighbor response", err)
 	}
 	if got.String() != hardware.String() {
 		t.Fatalf("waitLinuxNDPNotification() hardware = %s, want %s", got, hardware)
+	}
+}
+
+func TestWaitLinuxNDPNotificationRejectsMalformedNetlinkMessage(t *testing.T) {
+	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("create deterministic notification socket pair: %v", err)
+	}
+	defer func() {
+		for _, fd := range sockets {
+			if err := unix.Close(fd); err != nil {
+				t.Errorf("close notification socket: %v", err)
+			}
+		}
+	}()
+
+	if _, err := unix.Write(sockets[1], make([]byte, linuxNDPNetlinkHeaderSize)); err != nil {
+		t.Fatalf("queue malformed neighbor notification: %v", err)
+	}
+
+	_, err = waitLinuxNDPNotification(context.Background(), sockets[0], 7, netip.MustParseAddr("2001:db8::10"), time.Now().Add(time.Second))
+	if err == nil || !strings.Contains(err.Error(), "parse neighbor update:") {
+		t.Fatalf("waitLinuxNDPNotification() error = %v, want malformed netlink parse error", err)
 	}
 }
 
@@ -154,6 +178,45 @@ func TestLinuxNDPTimeoutResultLeavesMissingCacheUnmarked(t *testing.T) {
 	}
 }
 
+func TestLinuxNDPTimeoutResultDoesNotLookUpCacheAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lookupCalled := false
+
+	result, err := linuxNDPTimeoutResult(ctx, 7, netip.MustParseAddr("fe80::1"), os.ErrDeadlineExceeded,
+		func(context.Context, int, netip.Addr) (net.HardwareAddr, error) {
+			lookupCalled = true
+			return net.HardwareAddr{0x10, 0x41, 0x21, 0x41, 0x7c, 0x00}, nil
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("linuxNDPTimeoutResult() error = %v, want context cancellation", err)
+	}
+	if lookupCalled {
+		t.Fatal("linuxNDPTimeoutResult() performed cache lookup after cancellation")
+	}
+	if len(result.Hardware) != 0 || result.CacheEntry || result.RTT != 0 {
+		t.Fatalf("result = %+v, want no hardware, cache classification, or RTT", result)
+	}
+}
+
+func TestLinuxNDPTimeoutResultDoesNotClassifyCacheWhenLookupIsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hardware := net.HardwareAddr{0x10, 0x41, 0x21, 0x41, 0x7c, 0x00}
+
+	result, err := linuxNDPTimeoutResult(ctx, 7, netip.MustParseAddr("fe80::1"), os.ErrDeadlineExceeded,
+		func(context.Context, int, netip.Addr) (net.HardwareAddr, error) {
+			cancel()
+			return hardware, nil
+		})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("linuxNDPTimeoutResult() error = %v, want context cancellation", err)
+	}
+	if len(result.Hardware) != 0 || result.CacheEntry || result.RTT != 0 {
+		t.Fatalf("result = %+v, want canceled lookup not to produce cache, hardware, or RTT", result)
+	}
+}
+
 func TestParseLinuxNDPNeighbor(t *testing.T) {
 	target := netip.MustParseAddr("2001:db8::10")
 	hardware := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
@@ -161,14 +224,11 @@ func TestParseLinuxNDPNeighbor(t *testing.T) {
 	t.Run("matching neighbor", func(t *testing.T) {
 		message := linuxNDPNeighborMessage(7, unix.NUD_REACHABLE, target, hardware)
 		got, matched, err := parseLinuxNDPNotification(message, 7, target)
-		if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
-			t.Fatalf("parseLinuxNDPNotification() error = %v, want uncorrelated neighbor evidence", err)
+		if err != nil {
+			t.Fatalf("parseLinuxNDPNotification() error = %v, want matching neighbor response", err)
 		}
 		if !matched || got.String() != hardware.String() {
 			t.Fatalf("neighbor = %s, matched=%t; want %s, true", got, matched, hardware)
-		}
-		if outcome, probeErr := ndpProbeFailure(err); outcome != "neighbor evidence unconfirmed" || probeErr != nil {
-			t.Fatalf("ndpProbeFailure() = (%q, %v), want unconfirmed evidence", outcome, probeErr)
 		}
 	})
 
