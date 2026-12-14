@@ -136,19 +136,29 @@ jobs:
           'RTT_NDP_TEST_EXPECT=timeout' >> $env:GITHUB_ENV
           'RTT_NDP_TEST_TIMEOUT_MS=1200' >> $env:GITHUB_ENV
 
-      - name: Configure macOS unreachable link-local target
+      - name: Configure isolated macOS IPv6 neighbor link
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          iface="$(ifconfig -a | awk '/^[[:alnum:]][^:]*:/{name=$1; sub(/:.*/, "", name); active=($0 ~ /<[^>]*UP/ && $0 ~ /RUNNING/ && $0 ~ /MULTICAST/)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/ && active) {print name; exit}}')"
-          if [ -z "$iface" ]; then
-            echo 'No IPv6 link-local interface is available for the native NDP timeout probe.' >&2
+          sudo ifconfig feth0 create
+          sudo ifconfig feth1 create
+          sudo ifconfig feth0 peer feth1
+          sudo ifconfig feth0 inet6 fd24:24:24::1 prefixlen 64 up
+          sudo ifconfig feth1 inet6 fd24:24:24::2 prefixlen 64 up
+          if ! ifconfig feth0 | grep -q 'inet6 fd24:24:24::1'; then
+            echo 'The feth0 IPv6 test address was not configured.' >&2
+            ifconfig feth0 >&2
             exit 1
           fi
-          echo "RTT_NDP_TEST_TARGET=fe80::dead:beef%$iface" >> "$GITHUB_ENV"
-          echo "RTT_NDP_TEST_INTERFACE=$iface" >> "$GITHUB_ENV"
+          if ! ifconfig feth1 | grep -q 'inet6 fd24:24:24::2'; then
+            echo 'The feth1 IPv6 neighbor address was not configured.' >&2
+            ifconfig feth1 >&2
+            exit 1
+          fi
+          echo 'RTT_NDP_TEST_INTERFACE=feth0' >> "$GITHUB_ENV"
           echo 'RTT_NDP_TEST_EXPECT=timeout' >> "$GITHUB_ENV"
           echo 'RTT_NDP_TEST_TIMEOUT_MS=1200' >> "$GITHUB_ENV"
+          echo 'RTT_NDP_TIMEOUT_TARGET=fd24:24:24::3' >> "$GITHUB_ENV"
 
       - name: Exercise Windows raw NDP timeout
         if: runner.os == 'Windows'
@@ -157,25 +167,9 @@ jobs:
       - name: Exercise macOS raw NDP timeout
         if: runner.os == 'macOS'
         shell: bash
-        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_TEST_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
-
-      - name: Configure macOS local IPv6 neighbor target
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          neighbor="$(ndp -an | awk '$1 ~ /^fe80::/ && $2 != "(incomplete)" && $3 != "" { address=$1; sub(/%.*/, "", address); print address, $3; exit }')"
-          if [[ -z "$neighbor" ]]; then
-            echo 'No usable IPv6 neighbor is present in the macOS NDP table; the live NDP probe cannot be exercised.' >&2
-            ndp -an >&2
-            exit 1
-          fi
-          read -r address iface <<< "$neighbor"
-          target="${address}%${iface}"
-          echo "Using on-link IPv6 neighbor $target on interface $iface for the live NDP probe."
-          echo "RTT_NDP_LOCAL_TARGET=$target" >> "$GITHUB_ENV"
-          echo "RTT_NDP_LOCAL_INTERFACE=$iface" >> "$GITHUB_ENV"
+        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_TIMEOUT_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
 
       - name: Exercise macOS raw NDP local-neighbor response
         if: runner.os == 'macOS'
         shell: bash
-        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_LOCAL_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_LOCAL_INTERFACE" RTT_NDP_TEST_EXPECT=response RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+        run: sudo env RTT_NDP_TEST_TARGET=fd24:24:24::2 RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=response RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
