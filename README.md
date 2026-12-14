@@ -155,7 +155,7 @@ The CI workflow also runs `govulncheck` on Linux x64. The standard tests use det
 
 ### Optional Linux neighbor integration tests
 
-These opt-in tests contact a real IPv4/IPv6 neighbor. Run them as an ordinary unprivileged user—never with `sudo`—and set an address on the same link:
+These opt-in tests contact a real IPv4/IPv6 neighbor. Run them as an ordinary unprivileged user—never with `sudo`—and set an address on the same link. NDP needs a directly connected IPv6 neighbor and interface; it does not require an IPv6 default route or gateway:
 
 ```bash
 RTT_ARP_TEST_TARGET=192.168.1.1 RTT_ARP_TEST_INTERFACE=wlan0 \

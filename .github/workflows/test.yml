@@ -140,10 +140,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          iface="$(route -n get -inet6 default 2>/dev/null | awk '/interface:/{print $2; exit}')"
-          if [ -z "$iface" ] || ! ifconfig "$iface" | awk '/inet6 fe80:/{found=1} END{exit !found}'; then
-            iface="$(ifconfig -a | awk '/^[[:alnum:]]+[0-9]*:/{name=$1; sub(/:.*/, "", name)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/) {preferred=name; exit} if (!fallback) fallback=name} END{if (preferred) print preferred; else if (fallback) print fallback}')"
-          fi
+          iface="$(ifconfig -a | awk '/^[[:alnum:]]+[0-9]*:/{name=$1; sub(/:.*/, "", name)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/) {preferred=name; exit} if (!fallback) fallback=name} END{if (preferred) print preferred; else if (fallback) print fallback}')"
           if [ -z "$iface" ]; then
             echo 'No IPv6 link-local interface is available for the native NDP timeout probe.' >&2
             exit 1
@@ -162,35 +159,23 @@ jobs:
         shell: bash
         run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_TEST_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=timeout RTT_NDP_TEST_TIMEOUT_MS=1200 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
 
-      - name: Configure macOS IPv6 gateway target
+      - name: Configure macOS local IPv6 neighbor target
         if: runner.os == 'macOS'
-        id: macos_gateway
         shell: bash
         run: |
-          route_info="$(route -n get -inet6 default 2>/dev/null)" || route_info=''
-          gateway="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*gateway:/{print $2; exit}')"
-          iface="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*interface:/{print $2; exit}')"
-          if [[ -z "$route_info" || -z "$gateway" || "$gateway" != *:* || -z "$iface" ]]; then
-            echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::No usable IPv6 gateway and interface were found; the live macOS NDP gateway probe was not run.'
-            {
-              echo '## macOS live NDP probe not run'
-              echo 'The runner did not provide a usable IPv6 gateway and interface from its default route, so the live NDP gateway probe was not exercised.'
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [[ -n "$route_info" ]]; then
-              printf 'Default route output:\n%s\n' "$route_info" >&2
-            fi
-            exit 0
+          neighbor="$(ndp -an | awk '$1 ~ /^fe80::/ && $2 != "(incomplete)" && $3 != "" { address=$1; sub(/%.*/, "", address); print address, $3; exit }')"
+          if [[ -z "$neighbor" ]]; then
+            echo 'No usable IPv6 neighbor is present in the macOS NDP table; the live NDP probe cannot be exercised.' >&2
+            ndp -an >&2
+            exit 1
           fi
-          if [[ "$gateway" == fe80:* && "$gateway" != *%* ]]; then
-            gateway="${gateway}%${iface}"
-          fi
-          echo "Using IPv6 gateway $gateway on interface $iface for the live NDP probe."
-          echo 'available=true' >> "$GITHUB_OUTPUT"
-          echo "RTT_NDP_GATEWAY_TARGET=$gateway" >> "$GITHUB_ENV"
-          echo "RTT_NDP_GATEWAY_INTERFACE=$iface" >> "$GITHUB_ENV"
+          read -r address iface <<< "$neighbor"
+          target="${address}%${iface}"
+          echo "Using on-link IPv6 neighbor $target on interface $iface for the live NDP probe."
+          echo "RTT_NDP_LOCAL_TARGET=$target" >> "$GITHUB_ENV"
+          echo "RTT_NDP_LOCAL_INTERFACE=$iface" >> "$GITHUB_ENV"
 
-      - name: Exercise macOS raw NDP gateway response
-        if: runner.os == 'macOS' && steps.macos_gateway.outputs.available == 'true'
+      - name: Exercise macOS raw NDP local-neighbor response
+        if: runner.os == 'macOS'
         shell: bash
-        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_GATEWAY_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_GATEWAY_INTERFACE" RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+        run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_LOCAL_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_LOCAL_INTERFACE" RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
