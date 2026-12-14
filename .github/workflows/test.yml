@@ -186,4 +186,4 @@ jobs:
       - name: Exercise macOS raw NDP local-neighbor response
         if: runner.os == 'macOS'
         shell: bash
-        run: sudo env RTT_NDP_TEST_TARGET=fd24:24:24::2 RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_EXPECT=response RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
+        run: sudo env RTT_NDP_TEST_TARGET=fd24:24:24::2 RTT_NDP_TEST_INTERFACE="$RTT_NDP_TEST_INTERFACE" RTT_NDP_TEST_RESPONDER_INTERFACE=feth1 RTT_NDP_TEST_EXPECT=response RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
