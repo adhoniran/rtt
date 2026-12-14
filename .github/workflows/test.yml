@@ -145,16 +145,30 @@ jobs:
           sudo ifconfig feth0 peer feth1
           sudo ifconfig feth0 inet6 fd24:24:24::1 prefixlen 64 up
           sudo ifconfig feth1 inet6 fd24:24:24::2 prefixlen 64 up
-          if ! ifconfig feth0 | grep -q 'inet6 fd24:24:24::1'; then
-            echo 'The feth0 IPv6 test address was not configured.' >&2
-            ifconfig feth0 >&2
-            exit 1
-          fi
-          if ! ifconfig feth1 | grep -q 'inet6 fd24:24:24::2'; then
-            echo 'The feth1 IPv6 neighbor address was not configured.' >&2
-            ifconfig feth1 >&2
-            exit 1
-          fi
+          wait_for_ipv6_address() {
+            local interface="$1"
+            local address="$2"
+            local attempt=0
+            local state
+            while [ "$attempt" -lt 40 ]; do
+              state="$(ifconfig "$interface" | awk -v address="$address" '$1 == "inet6" && $2 == address { if ($0 ~ /duplicated/) print "duplicated"; else if ($0 ~ /tentative/) print "tentative"; else print "ready"; exit }')"
+              case "$state" in
+                ready) return 0 ;;
+                duplicated)
+                  echo "IPv6 test address $address is duplicated on $interface." >&2
+                  ifconfig "$interface" >&2
+                  return 1
+                  ;;
+              esac
+              sleep 0.25
+              attempt=$((attempt + 1))
+            done
+            echo "IPv6 test address $address did not become usable on $interface." >&2
+            ifconfig "$interface" >&2
+            return 1
+          }
+          wait_for_ipv6_address feth0 fd24:24:24::1
+          wait_for_ipv6_address feth1 fd24:24:24::2
           echo 'RTT_NDP_TEST_INTERFACE=feth0' >> "$GITHUB_ENV"
           echo 'RTT_NDP_TEST_EXPECT=timeout' >> "$GITHUB_ENV"
           echo 'RTT_NDP_TEST_TIMEOUT_MS=1200' >> "$GITHUB_ENV"
