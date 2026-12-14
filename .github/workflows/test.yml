@@ -140,7 +140,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          iface="$(ifconfig -a | awk '/^[[:alnum:]]+[0-9]*:/{name=$1; sub(/:.*/, "", name)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/) {preferred=name; exit} if (!fallback) fallback=name} END{if (preferred) print preferred; else if (fallback) print fallback}')"
+          iface="$(ifconfig -a | awk '/^[[:alnum:]][^:]*:/{name=$1; sub(/:.*/, "", name); active=($0 ~ /<[^>]*UP/ && $0 ~ /RUNNING/ && $0 ~ /MULTICAST/)} /inet6 fe80:/{if (name ~ /^en[0-9]+$/ && active) {print name; exit}}')"
           if [ -z "$iface" ]; then
             echo 'No IPv6 link-local interface is available for the native NDP timeout probe.' >&2
             exit 1

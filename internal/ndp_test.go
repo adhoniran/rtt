@@ -113,12 +113,13 @@ type ndpReadResult struct {
 }
 
 type fakeNDPConn struct {
-	deadline    time.Time
-	deadlineErr error
-	writeErr    error
-	message     ndp.Message
-	destination netip.Addr
-	reads       []ndpReadResult
+	deadline     time.Time
+	deadlineErr  error
+	writeErr     error
+	message      ndp.Message
+	writeControl *ipv6.ControlMessage
+	destination  netip.Addr
+	reads        []ndpReadResult
 }
 
 func (c *fakeNDPConn) SetReadDeadline(deadline time.Time) error {
@@ -126,8 +127,9 @@ func (c *fakeNDPConn) SetReadDeadline(deadline time.Time) error {
 	return c.deadlineErr
 }
 
-func (c *fakeNDPConn) WriteTo(message ndp.Message, _ *ipv6.ControlMessage, destination netip.Addr) error {
+func (c *fakeNDPConn) WriteTo(message ndp.Message, controlMessage *ipv6.ControlMessage, destination netip.Addr) error {
 	c.message = message
+	c.writeControl = controlMessage
 	c.destination = destination
 	return c.writeErr
 }
@@ -139,6 +141,10 @@ func (c *fakeNDPConn) ReadFrom() (ndp.Message, *ipv6.ControlMessage, netip.Addr,
 	result := c.reads[0]
 	c.reads = c.reads[1:]
 	return result.message, result.controlMessage, result.source, result.err
+}
+
+func (*fakeNDPConn) Close() error {
+	return nil
 }
 
 func TestSendNDPRequestUsesSolicitedNodeMulticastAndAcceptsValidAdvertisement(t *testing.T) {
@@ -167,7 +173,7 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndAcceptsValidAdvertisement(t 
 		{message: validAdvertisement, controlMessage: validControlMessage, source: netip.MustParseAddr("fe80::1")},
 	}}
 
-	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, interfaceInfo, time.Second)
+	gotHardware, rtt, err := sendNDPRequestWithClock(context.Background(), conn, target, interfaceInfo, time.Second, advancingNDPClock())
 	if err != nil {
 		t.Fatalf("sendNDPRequest() error = %v, want a valid neighbor response", err)
 	}
@@ -183,6 +189,9 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndAcceptsValidAdvertisement(t 
 	wantGroup := netip.MustParseAddr("ff02::1:ff00:1")
 	if conn.destination != wantGroup {
 		t.Fatalf("destination = %s, want solicited-node multicast %s", conn.destination, wantGroup)
+	}
+	if conn.writeControl == nil || conn.writeControl.HopLimit != ndp.HopLimit || conn.writeControl.IfIndex != interfaceInfo.Index {
+		t.Fatalf("write control message = %+v, want hop limit %d and interface index %d", conn.writeControl, ndp.HopLimit, interfaceInfo.Index)
 	}
 	request, ok := conn.message.(*ndp.NeighborSolicitation)
 	if !ok {
@@ -315,14 +324,22 @@ func TestSendNDPRequestWaitsForValidAdvertisementAfterMissingAddress(t *testing.
 		},
 	}}
 
-	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, &net.Interface{
+	gotHardware, rtt, err := sendNDPRequestWithClock(context.Background(), conn, target, &net.Interface{
 		Index: 1, Name: "eth0", HardwareAddr: net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55},
-	}, time.Second)
+	}, time.Second, advancingNDPClock())
 	if err != nil {
 		t.Fatalf("sendNDPRequest() error = %v, want valid advertisement after malformed one", err)
 	}
 	if gotHardware.String() != hardware.String() || rtt <= 0 {
 		t.Fatalf("sendNDPRequest() = (%s, %s), want MAC %s and positive RTT", gotHardware, rtt, hardware)
+	}
+}
+
+func advancingNDPClock() func() time.Time {
+	now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	return func() time.Time {
+		now = now.Add(time.Millisecond)
+		return now
 	}
 }
 

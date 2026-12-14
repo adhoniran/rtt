@@ -35,6 +35,7 @@ type ndpClient interface {
 	SetReadDeadline(time.Time) error
 	WriteTo(ndp.Message, *ipv6.ControlMessage, netip.Addr) error
 	ReadFrom() (ndp.Message, *ipv6.ControlMessage, netip.Addr, error)
+	Close() error
 }
 
 type ndpProbeResult struct {
@@ -378,7 +379,11 @@ func ndpMessageSize(iface *net.Interface) (int, bool) {
 }
 
 func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, iface *net.Interface, timeout time.Duration) (net.HardwareAddr, time.Duration, error) {
-	started := time.Now()
+	return sendNDPRequestWithClock(ctx, client, target, iface, timeout, time.Now)
+}
+
+func sendNDPRequestWithClock(ctx context.Context, client ndpClient, target netip.Addr, iface *net.Interface, timeout time.Duration, now func() time.Time) (net.HardwareAddr, time.Duration, error) {
+	started := now()
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
@@ -401,7 +406,8 @@ func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, if
 	var hardware net.HardwareAddr
 	var invalidAdvertisementErr error
 	err = readWithContextFunc(ctx, timeout, client.SetReadDeadline, func() error {
-		if err := client.WriteTo(request, nil, group); err != nil {
+		controlMessage := &ipv6.ControlMessage{HopLimit: ndp.HopLimit, IfIndex: iface.Index}
+		if err := client.WriteTo(request, controlMessage, group); err != nil {
 			return fmt.Errorf("send Neighbor Solicitation: %w", err)
 		}
 		for {
@@ -425,9 +431,9 @@ func sendNDPRequest(ctx context.Context, client ndpClient, target netip.Addr, if
 		if isNDPTimeout(err) && ctx.Err() == nil && invalidAdvertisementErr != nil {
 			return nil, 0, invalidAdvertisementErr
 		}
-		return nil, time.Since(started), err
+		return nil, now().Sub(started), err
 	}
-	return hardware, time.Since(started), nil
+	return hardware, now().Sub(started), nil
 }
 
 func validateNDPAdvertisement(message ndp.Message, controlMessage *ipv6.ControlMessage, source, target netip.Addr, iface *net.Interface) (net.HardwareAddr, error, bool) {
@@ -435,7 +441,11 @@ func validateNDPAdvertisement(message ndp.Message, controlMessage *ipv6.ControlM
 	if !ok || !advertisement.Solicited || advertisement.TargetAddress.WithZone("") != target.WithZone("") {
 		return nil, nil, false
 	}
-	if controlMessage == nil || controlMessage.HopLimit != ndp.HopLimit || controlMessage.IfIndex != iface.Index {
+	if controlMessage == nil {
+		if ndpReceiveMetadataAvailable() {
+			return nil, nil, false
+		}
+	} else if controlMessage.HopLimit != ndp.HopLimit || controlMessage.IfIndex != iface.Index {
 		return nil, nil, false
 	}
 	if !source.IsValid() || !source.Is6() || source.Is4In6() || source.IsUnspecified() || source.IsMulticast() {

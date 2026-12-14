@@ -89,7 +89,11 @@ func windowsProbeNeighbor(ctx context.Context, iface *net.Interface, localIP, ta
 type windowsNeighborLookup func(netip.Addr, int) (net.HardwareAddr, bool, error)
 
 func windowsObserveNeighbor(ctx context.Context, started time.Time, timeout time.Duration, target netip.Addr, interfaceIndex int, lookupNeighbor windowsNeighborLookup) (net.HardwareAddr, time.Duration, error) {
-	deadline := time.Now().Add(timeout)
+	return windowsObserveNeighborWithClock(ctx, started, timeout, target, interfaceIndex, time.Now, lookupNeighbor)
+}
+
+func windowsObserveNeighborWithClock(ctx context.Context, started time.Time, timeout time.Duration, target netip.Addr, interfaceIndex int, now func() time.Time, lookupNeighbor windowsNeighborLookup) (net.HardwareAddr, time.Duration, error) {
+	deadline := now().Add(timeout)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
@@ -99,9 +103,9 @@ func windowsObserveNeighbor(ctx context.Context, started time.Time, timeout time
 			return nil, 0, err
 		}
 		if found {
-			return hardware, time.Since(started), nil
+			return hardware, now().Sub(started), nil
 		}
-		remaining := time.Until(deadline)
+		remaining := deadline.Sub(now())
 		if remaining <= 0 {
 			return nil, 0, os.ErrDeadlineExceeded
 		}

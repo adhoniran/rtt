@@ -5,30 +5,14 @@ package internal
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/netip"
 	"time"
-
-	"github.com/mdlayher/ndp"
-	"golang.org/x/net/ipv6"
 )
 
 type nativeNDPProber struct {
-	client *ndp.Conn
+	client ndpClient
 	iface  *net.Interface
-}
-
-func newNDPProber(iface *net.Interface, localIP netip.Addr) (ndpProber, netip.Addr, error) {
-	client, sourceIP, err := ndp.Listen(iface, ndp.Addr(localIP.String()))
-	if err != nil {
-		return nil, netip.Addr{}, fmt.Errorf("open raw ICMPv6 NDP socket: %w; %s", err, Platform.PrivilegeHint())
-	}
-	if err := client.SetControlMessage(ipv6.FlagHopLimit|ipv6.FlagInterface, true); err != nil {
-		_ = client.Close()
-		return nil, netip.Addr{}, fmt.Errorf("enable NDP receive metadata: %w", err)
-	}
-	return &nativeNDPProber{client: client, iface: iface}, sourceIP, nil
 }
 
 func (p *nativeNDPProber) Probe(ctx context.Context, target netip.Addr, timeout time.Duration) (ndpProbeResult, error) {

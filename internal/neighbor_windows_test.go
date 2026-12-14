@@ -75,7 +75,13 @@ func TestWindowsObserveNeighborTransitions(t *testing.T) {
 				}
 				return test.hardware, test.found, nil
 			}
-			gotHardware, rtt, err := windowsObserveNeighbor(ctx, time.Now(), test.timeout, target, 7, lookup)
+			started := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			nowCalls := 0
+			now := func() time.Time {
+				nowCalls++
+				return started.Add(time.Duration(nowCalls) * time.Millisecond)
+			}
+			gotHardware, rtt, err := windowsObserveNeighborWithClock(ctx, started, test.timeout, target, 7, now, lookup)
 			if !errors.Is(err, test.wantError) {
 				t.Fatalf("windowsObserveNeighbor() error = %v, want %v", err, test.wantError)
 			}
