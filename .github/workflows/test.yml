@@ -164,12 +164,18 @@ jobs:
 
       - name: Configure macOS IPv6 gateway target
         if: runner.os == 'macOS'
+        id: macos_gateway
         shell: bash
         run: |
-          route_info="$(route -n get -inet6 default 2>/dev/null)" || {
-            echo 'No IPv6 default route; cannot exercise live NDP against a gateway.' >&2
-            exit 1
-          }
+          if ! route_info="$(route -n get -inet6 default 2>/dev/null)"; then
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::No IPv6 default route; the live macOS NDP gateway probe was not run.'
+            {
+              echo '## macOS live NDP probe not run'
+              echo 'The runner has no IPv6 default route, so the live NDP gateway probe was not exercised.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gateway="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*gateway:/{print $2; exit}')"
           iface="$(printf '%s\n' "$route_info" | awk '/^[[:space:]]*interface:/{print $2; exit}')"
           if [[ -z "$gateway" || "$gateway" != *:* || -z "$iface" ]]; then
@@ -180,10 +186,11 @@ jobs:
             gateway="${gateway}%${iface}"
           fi
           echo "Using IPv6 gateway $gateway on interface $iface for the live NDP probe."
+          echo 'available=true' >> "$GITHUB_OUTPUT"
           echo "RTT_NDP_GATEWAY_TARGET=$gateway" >> "$GITHUB_ENV"
           echo "RTT_NDP_GATEWAY_INTERFACE=$iface" >> "$GITHUB_ENV"
 
       - name: Exercise macOS raw NDP gateway response
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.macos_gateway.outputs.available == 'true'
         shell: bash
         run: sudo env RTT_NDP_TEST_TARGET="$RTT_NDP_GATEWAY_TARGET" RTT_NDP_TEST_INTERFACE="$RTT_NDP_GATEWAY_INTERFACE" RTT_NDP_TEST_EXPECT=uncorrelated RTT_NDP_TEST_TIMEOUT_MS=3000 "$(command -v go)" test -count=1 -tags integration ./internal -run '^TestNDPIntegrationToConfiguredNeighbor$'
