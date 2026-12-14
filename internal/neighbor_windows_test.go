@@ -47,7 +47,7 @@ func TestMakeWindowsNeighborRowLayoutAndIPv4Address(t *testing.T) {
 	}
 }
 
-func TestWindowsNDPEntryChangesAreProbeResponses(t *testing.T) {
+func TestWindowsNDPEntryChangesAreUnconfirmed(t *testing.T) {
 	initial := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}
 	changed := net.HardwareAddr{0x00, 0x11, 0x22, 0x33, 0x44, 0x66}
 	for _, test := range []struct {
@@ -64,15 +64,24 @@ func TestWindowsNDPEntryChangesAreProbeResponses(t *testing.T) {
 		{name: "still absent", initialFound: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			result, changed := windowsNDPEntryChangeResult(initial, test.initialFound, test.cacheEntryDisappeared, test.currentHardware)
+			result, evidenceErr, changed := windowsNDPEntryEvidenceResult(initial, test.initialFound, test.cacheEntryDisappeared, test.currentHardware)
 			if changed != test.want {
-				t.Fatalf("windowsNDPEntryChangeResult() changed = %t, want %t", changed, test.want)
+				t.Fatalf("windowsNDPEntryEvidenceResult() changed = %t, want %t", changed, test.want)
 			}
 			if !changed {
+				if evidenceErr != nil {
+					t.Fatalf("windowsNDPEntryEvidenceResult() error = %v, want nil", evidenceErr)
+				}
 				return
 			}
+			if !errors.Is(evidenceErr, errNDPNeighborEvidenceUncorrelated) {
+				t.Fatalf("windowsNDPEntryEvidenceResult() error = %v, want uncorrelated neighbor evidence", evidenceErr)
+			}
 			if result.Hardware.String() != test.currentHardware.String() || result.RTT != 0 || result.CacheEntry {
-				t.Errorf("changed neighbor evidence = %+v, want MAC without cached classification", result)
+				t.Errorf("changed neighbor result = %+v, want MAC only without RTT/cache", result)
+			}
+			if outcome, probeErr := ndpProbeFailure(evidenceErr); outcome != "neighbor evidence unconfirmed" || probeErr != nil {
+				t.Errorf("ndpProbeFailure() = (%q, %v), want unconfirmed evidence", outcome, probeErr)
 			}
 		})
 	}
@@ -93,12 +102,11 @@ func TestWindowsObserveNeighborTransitions(t *testing.T) {
 		cachedFound      bool
 		wantHardware     net.HardwareAddr
 		wantCache        bool
-		wantResponse     bool
 		wantError        error
 	}{
-		{name: "new neighbor is a response", neighborHardware: initial, neighborFound: true, wantHardware: initial, wantResponse: true},
-		{name: "changed neighbor is a response", initialHardware: initial, initialFound: true, neighborHardware: changed, neighborFound: true, wantHardware: changed, wantResponse: true},
-		{name: "changed cache-only entry is a response", initialHardware: initial, initialFound: true, cachedHardware: changed, cachedFound: true, wantHardware: changed, wantResponse: true},
+		{name: "new neighbor is unconfirmed", neighborHardware: initial, neighborFound: true, wantHardware: initial, wantError: errNDPNeighborEvidenceUncorrelated},
+		{name: "changed neighbor is unconfirmed", initialHardware: initial, initialFound: true, neighborHardware: changed, neighborFound: true, wantHardware: changed, wantError: errNDPNeighborEvidenceUncorrelated},
+		{name: "changed cache-only entry is unconfirmed", initialHardware: initial, initialFound: true, cachedHardware: changed, cachedFound: true, wantHardware: changed, wantError: errNDPNeighborEvidenceUncorrelated},
 		{name: "unchanged pre-existing entry is cache at timeout", initialHardware: initial, initialFound: true, cachedHardware: initial, cachedFound: true, wantHardware: initial, wantCache: true, wantError: os.ErrDeadlineExceeded},
 		{name: "absent entry times out without cache", wantError: os.ErrDeadlineExceeded},
 		{name: "canceled probe remains canceled", ctx: canceledWindowsProbeContext(), wantError: context.Canceled},
@@ -118,17 +126,11 @@ func TestWindowsObserveNeighborTransitions(t *testing.T) {
 			}
 			result, err := windowsObserveNeighbor(ctx, time.Now(), 0, target, 7, true, test.initialHardware, test.initialFound,
 				lookup(test.neighborHardware, test.neighborFound), lookup(test.cachedHardware, test.cachedFound))
-			if test.wantError != nil && !errors.Is(err, test.wantError) {
+			if !errors.Is(err, test.wantError) {
 				t.Fatalf("windowsObserveNeighbor() error = %v, want %v", err, test.wantError)
 			}
-			if test.wantError == nil && err != nil {
-				t.Fatalf("windowsObserveNeighbor() error = %v, want nil", err)
-			}
-			if result.Hardware.String() != test.wantHardware.String() || result.CacheEntry != test.wantCache {
-				t.Errorf("windowsObserveNeighbor() result = %+v, want hardware %s, cache=%t", result, test.wantHardware, test.wantCache)
-			}
-			if (result.RTT > 0) != test.wantResponse {
-				t.Errorf("windowsObserveNeighbor() RTT = %s, want positive=%t", result.RTT, test.wantResponse)
+			if result.Hardware.String() != test.wantHardware.String() || result.CacheEntry != test.wantCache || result.RTT != 0 {
+				t.Errorf("windowsObserveNeighbor() result = %+v, want hardware %s, cache=%t, zero RTT", result, test.wantHardware, test.wantCache)
 			}
 		})
 	}
@@ -153,14 +155,14 @@ func TestWindowsObserveNeighborPollsForNewEvidence(t *testing.T) {
 	}
 
 	result, err := windowsObserveNeighbor(context.Background(), time.Now(), time.Second, target, 7, true, nil, false, lookupNeighbor, lookupCachedNeighbor)
-	if err != nil {
-		t.Fatalf("windowsObserveNeighbor() error = %v, want a matching neighbor response", err)
+	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		t.Fatalf("windowsObserveNeighbor() error = %v, want uncorrelated neighbor evidence", err)
 	}
 	if lookupCount != 2 {
 		t.Fatalf("neighbor lookup count = %d, want 2 polls", lookupCount)
 	}
-	if result.Hardware.String() != hardware.String() || result.RTT <= 0 || result.CacheEntry {
-		t.Fatalf("windowsObserveNeighbor() result = %+v, want successful MAC/RTT without cache classification", result)
+	if result.Hardware.String() != hardware.String() || result.RTT != 0 || result.CacheEntry {
+		t.Fatalf("windowsObserveNeighbor() result = %+v, want unconfirmed MAC without RTT/cache", result)
 	}
 }
 

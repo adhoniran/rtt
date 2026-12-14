@@ -139,7 +139,7 @@ func (c *fakeNDPConn) ReadFrom() (ndp.Message, *ipv6.ControlMessage, netip.Addr,
 	return result.message, nil, result.source, result.err
 }
 
-func TestSendNDPRequestUsesSolicitedNodeMulticastAndReportsMatchingAdvertisement(t *testing.T) {
+func TestSendNDPRequestUsesSolicitedNodeMulticastAndClassifiesAdvertisementAsUncorrelated(t *testing.T) {
 	target := netip.MustParseAddr("fe80::1%eth0")
 	interfaceInfo := &net.Interface{
 		Index:        7,
@@ -160,14 +160,14 @@ func TestSendNDPRequestUsesSolicitedNodeMulticastAndReportsMatchingAdvertisement
 	}}
 
 	gotHardware, rtt, err := sendNDPRequest(context.Background(), conn, target, interfaceInfo, time.Second)
-	if err != nil {
-		t.Fatalf("sendNDPRequest() error = %v, want matching neighbor response", err)
+	if !errors.Is(err, errNDPNeighborEvidenceUncorrelated) {
+		t.Fatalf("sendNDPRequest() error = %v, want uncorrelated neighbor evidence", err)
 	}
 	if gotHardware.String() != wantHardware.String() {
 		t.Fatalf("neighbor hardware address = %s, want %s", gotHardware, wantHardware)
 	}
-	if rtt <= 0 {
-		t.Fatalf("RTT = %s, want positive response time", rtt)
+	if rtt != 0 {
+		t.Fatalf("RTT = %s, want zero for uncorrelated evidence", rtt)
 	}
 	if !conn.deadline.After(time.Now()) || conn.deadline.After(time.Now().Add(time.Second)) {
 		t.Fatalf("read deadline = %s, want approximately one second in the future", conn.deadline)
