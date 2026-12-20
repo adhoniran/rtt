@@ -197,13 +197,10 @@ async fn run_traceroute_task(
     });
 
     #[cfg(target_os = "macos")]
-    if let Some(used_cli) =
-        unix::maybe_run_macos_subproc_if_restricted(target_ip, max_hops, &cfg, &tx, &mut cancel_rx)
-            .await
+    if unix::maybe_run_macos_subproc_if_restricted(target_ip, max_hops, &cfg, &tx, &mut cancel_rx)
+        .await
     {
-        if used_cli {
-            return;
-        }
+        return;
     }
 
     let mut rdns_cache: HashMap<IpAddr, Option<String>> = HashMap::new();

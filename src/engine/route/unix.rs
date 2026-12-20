@@ -564,7 +564,7 @@ pub(super) async fn maybe_run_macos_subproc_if_restricted(
     cfg: &RouteConfig,
     tx: &mpsc::UnboundedSender<RouteEvent>,
     cancel_rx: &mut oneshot::Receiver<()>,
-) -> Option<bool> {
+) -> bool {
     let domain = if target_ip.is_ipv6() {
         Domain::IPV6
     } else {
@@ -576,7 +576,6 @@ pub(super) async fn maybe_run_macos_subproc_if_restricted(
         Protocol::ICMPV4
     };
     match Socket::new(domain, Type::DGRAM, Some(proto)) {
-        Ok(_) => None,
         Err(err)
             if matches!(
                 err.kind(),
@@ -584,9 +583,9 @@ pub(super) async fn maybe_run_macos_subproc_if_restricted(
             ) =>
         {
             run_macos_traceroute_subproc(target_ip, max_hops, cfg, tx, cancel_rx).await;
-            Some(true)
+            true
         }
-        Err(_) => None,
+        Ok(_) | Err(_) => false,
     }
 }
 
