@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    # Run CI on every Gitflow branch (main, develop, feature/*, bugfix/*, release/*, hotfix/*)
+    # without matching tags (tags v* are handled exclusively by release.yml).
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+      - "release/**"
+      - "hotfix/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Isolated per workflow + git ref so feature/develop/PR runs never cancel or block main.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  quality:
+    name: Format & Docs (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: quality-linux
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Build documentation without warnings
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --no-deps
+
+  test-and-build:
+    name: Test & Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin: rtt
+            artifact: rtt-linux-x86_64
+          - label: Windows x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: rtt.exe
+            artifact: rtt-windows-x86_64
+          - label: macOS arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bin: rtt
+            artifact: rtt-macos-arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Run Clippy on all targets
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --locked --all-targets
+
+      - name: Build release binary
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Upload native release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          if-no-files-found: error
+
+      - name: Check and build macOS Intel (x86_64-apple-darwin)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo clippy --locked --all-targets --target x86_64-apple-darwin -- -D warnings
+          cargo build --locked --release --target x86_64-apple-darwin
+
+      - name: Upload macOS Intel release binary
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtt-macos-x86_64
+          path: target/x86_64-apple-darwin/release/rtt
+          if-no-files-found: error

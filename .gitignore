@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+*.pdb
+rtt.cfg
+rtt_lng.ini
+*.log
+*.wav
+.DS_Store
+Thumbs.db
