@@ -98,11 +98,19 @@ pub async fn udp_ping(
                 reply_ip: Some(target),
             }
         }
-        Ok(Err(err)) if err.kind() == ErrorKind::ConnectionRefused => {
+        Ok(Err(err)) => classify_udp_recv_error(port, &err),
+        Err(_) => IcmpOutcome::timed_out(),
+    }
+}
+
+fn classify_udp_recv_error(port: u16, err: &std::io::Error) -> IcmpOutcome {
+    match err.kind() {
+        // Unix raises `ECONNREFUSED` and Windows WinSock raises `WSAECONNRESET` (10054)
+        // when a connected UDP socket receives ICMP Port Unreachable.
+        ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset => {
             IcmpOutcome::failure("Port unreachable (ICMP)")
         }
-        Ok(Err(err)) => IcmpOutcome::failure(format!("UDP:{port} {err}")),
-        Err(_) => IcmpOutcome::timed_out(),
+        _ => IcmpOutcome::failure(format!("UDP:{port} {err}")),
     }
 }
 
@@ -383,5 +391,19 @@ mod tests {
             "unexpected closed-port UDP status: {}",
             closed.status_text
         );
+    }
+
+    #[test]
+    fn udp_recv_error_classifier_maps_refused_and_win32_reset_to_port_unreachable() {
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::ConnectionReset] {
+            let err = std::io::Error::new(kind, "icmp port unreachable");
+            let outcome = classify_udp_recv_error(5353, &err);
+            assert!(!outcome.succeeded);
+            assert_eq!(outcome.status_text, "Port unreachable (ICMP)");
+        }
+        let other = std::io::Error::new(ErrorKind::PermissionDenied, "denied");
+        let outcome = classify_udp_recv_error(5353, &other);
+        assert!(!outcome.succeeded);
+        assert!(outcome.status_text.starts_with("UDP:5353 "));
     }
 }
