@@ -272,7 +272,6 @@ fn is_shell_or_batch_program(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn malicious_test_host() -> HostState {
         let spec = crate::model::TargetSpec {
@@ -349,6 +348,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn spawn_prepared_command_passes_rtt_env_safely() {
+        use std::time::Duration;
         let host = malicious_test_host();
         let out_path = std::env::temp_dir().join(format!("rtt_env_cmd_{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&out_path);

@@ -30,7 +30,7 @@ pub(super) fn probe_windows_neighbor(
     };
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET6, IN6_ADDR, IN6_ADDR_0, NlnsDelay, NlnsIncomplete, NlnsPermanent, NlnsProbe,
-        NlnsReachable, NlnsStale, SOCKADDR_IN6, SOCKADDR_INET,
+        NlnsReachable, NlnsStale, SOCKADDR_IN6, SOCKADDR_IN6_0, SOCKADDR_INET,
     };
 
     let start = Instant::now();
@@ -70,10 +70,12 @@ pub(super) fn probe_windows_neighbor(
                         sin6_addr: IN6_ADDR {
                             u: IN6_ADDR_0 { Byte: v6.octets() },
                         },
-                        sin6_scope_id: if v6.is_unicast_link_local() {
-                            scope_id.unwrap_or(0)
-                        } else {
-                            0
+                        Anonymous: SOCKADDR_IN6_0 {
+                            sin6_scope_id: if v6.is_unicast_link_local() {
+                                scope_id.unwrap_or(0)
+                            } else {
+                                0
+                            },
                         },
                         ..Default::default()
                     },

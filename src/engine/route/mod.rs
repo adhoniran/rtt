@@ -300,12 +300,12 @@ const fn platform_backend_name() -> &'static str {
 async fn probe_single_hop(
     target_ip: IpAddr,
     hop: u8,
-    probe_idx: u8,
+    _probe_idx: u8,
     cfg: &RouteConfig,
 ) -> RouteProbeSample {
     #[cfg(unix)]
     {
-        unix::trace_hop_probe(target_ip, hop, probe_idx, cfg).await
+        unix::trace_hop_probe(target_ip, hop, _probe_idx, cfg).await
     }
     #[cfg(windows)]
     {

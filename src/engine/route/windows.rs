@@ -24,7 +24,9 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2,
     IcmpSendEcho2Ex,
 };
-use windows_sys::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6, SOCKADDR_IN6_0,
+};
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 #[repr(C)]
@@ -204,7 +206,7 @@ fn trace_v6_blocking(
             },
         };
         if src6.is_unicast_link_local() {
-            src_sa.sin6_scope_id = scope_id.unwrap_or(0);
+            src_sa.Anonymous.sin6_scope_id = scope_id.unwrap_or(0);
         }
     }
     let dest_sa = SOCKADDR_IN6 {
@@ -214,10 +216,12 @@ fn trace_v6_blocking(
                 Byte: dest_v6.octets(),
             },
         },
-        sin6_scope_id: if dest_v6.is_unicast_link_local() {
-            scope_id.unwrap_or(0)
-        } else {
-            0
+        Anonymous: SOCKADDR_IN6_0 {
+            sin6_scope_id: if dest_v6.is_unicast_link_local() {
+                scope_id.unwrap_or(0)
+            } else {
+                0
+            },
         },
         ..Default::default()
     };

@@ -21,9 +21,13 @@ use super::{RouteConfig, RouteProbeSample};
 use crate::engine::socket_opts::{apply_interface_index_v4, apply_interface_index_v6};
 use socket2::{Domain, Protocol, SockAddr, SockRef, Socket, Type};
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+#[cfg(target_os = "linux")]
+use std::net::{Ipv4Addr, Ipv6Addr};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::time::Instant;
+#[cfg(target_os = "linux")]
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
@@ -472,7 +476,7 @@ async fn trace_hop_dgram_icmp(
     }
 
     let deadline = tokio::time::Instant::now() + cfg.timeout;
-    let mut buf = [0u8; 2048];
+    let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 2048];
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -483,12 +487,16 @@ async fn trace_hop_dgram_icmp(
             return RouteProbeSample::timed_out();
         };
         while let Ok(Ok((n, peer))) = guard.try_io(|inner| inner.get_ref().recv_from(&mut buf)) {
+            let n = n.min(buf.len());
+            // SAFETY: `recv_from` initializes the first `n` bytes of `buf`, and
+            // `MaybeUninit<u8>` has identical layout and alignment to `u8`.
+            let packet = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) };
             // SAFETY: `recv_from` initializes `sockaddr_storage` up to `peer.len()`.
             let peer_ip = unsafe {
                 let ptr = (&peer as *const SockAddr).cast::<libc::sockaddr_storage>();
                 crate::engine::icmp::sockaddr_storage_to_ip(&*ptr, peer.len())
             };
-            if let Some(reached) = parse_icmp_trace_packet(is_v6, &buf[..n], seq) {
+            if let Some(reached) = parse_icmp_trace_packet(is_v6, packet, seq) {
                 let rtt_us = (start.elapsed().as_micros() as u64).max(1);
                 return RouteProbeSample {
                     address: peer_ip.or(reached.then_some(target_ip)),

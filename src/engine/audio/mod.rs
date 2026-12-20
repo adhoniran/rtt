@@ -79,7 +79,6 @@ fn fallback_bel() {
 
 #[cfg(test)]
 mod tests {
-    use super::synthesis::{synthesize_beep_pcm, synthesize_beep_wav};
     use super::*;
 
     #[tokio::test]
@@ -98,6 +97,7 @@ mod tests {
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn synthesize_beep_pcm_and_wav_are_nonempty() {
+        use super::synthesis::{synthesize_beep_pcm, synthesize_beep_wav};
         for mode in [
             BeepMode::SystemDefault,
             BeepMode::ShortAlert,

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 pub(super) async fn play_beep(mode: BeepMode) {
     if let Err(err) = tokio::task::spawn_blocking(move || {
-        use windows_sys::Win32::Devices::Beep::Beep;
+        use windows_sys::Win32::System::Diagnostics::Debug::Beep;
         // SAFETY: `Beep(freq, duration)` is a stateless Win32 FFI call with plain integer parameters.
         unsafe {
             match mode {

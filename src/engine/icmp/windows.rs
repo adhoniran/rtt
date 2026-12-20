@@ -27,7 +27,9 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
     ICMPV6_ECHO_REPLY_LH, IP_FLAG_DF, IP_OPTION_INFORMATION, Icmp6CreateFile, Icmp6SendEcho2,
     IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2, IcmpSendEcho2Ex,
 };
-use windows_sys::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6, SOCKADDR_IN6_0,
+};
 
 /// Reserve headroom inside Tokio's 512-thread blocking pool for DNS and `SendARP` calls.
 const MAX_WINDOWS_BLOCKING_PROBES: usize = 256;
@@ -297,7 +299,7 @@ fn ping_ipv6_blocking(
             },
         };
         if src6.is_unicast_link_local() {
-            src_sa.sin6_scope_id = scope_id.unwrap_or(0);
+            src_sa.Anonymous.sin6_scope_id = scope_id.unwrap_or(0);
         }
     }
     let dest_sa = SOCKADDR_IN6 {
@@ -307,10 +309,12 @@ fn ping_ipv6_blocking(
                 Byte: dest_v6.octets(),
             },
         },
-        sin6_scope_id: if dest_v6.is_unicast_link_local() {
-            scope_id.unwrap_or(0)
-        } else {
-            0
+        Anonymous: SOCKADDR_IN6_0 {
+            sin6_scope_id: if dest_v6.is_unicast_link_local() {
+                scope_id.unwrap_or(0)
+            } else {
+                0
+            },
         },
         ..Default::default()
     };
