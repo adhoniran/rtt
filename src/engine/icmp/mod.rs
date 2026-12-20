@@ -31,6 +31,19 @@ pub(crate) fn sockaddr_storage_to_ip(
     unix::sockaddr_storage_to_ip(storage, namelen)
 }
 
+/// Converts the raw `[u16; 8]` words copied out of a packed Windows `IPV6_ADDRESS_EX`
+/// struct into an [`Ipv6Addr`] without taking an unaligned reference.
+#[cfg(any(windows, test))]
+pub(crate) fn ipv6_ex_words_to_addr(sin6_addr: [u16; 8]) -> Ipv6Addr {
+    let mut bytes = [0u8; 16];
+    for (i, word) in sin6_addr.iter().enumerate() {
+        let raw = word.to_ne_bytes();
+        bytes[i * 2] = raw[0];
+        bytes[i * 2 + 1] = raw[1];
+    }
+    Ipv6Addr::from(bytes)
+}
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
@@ -177,5 +190,18 @@ mod tests {
         assert!(unix::extract_ttl_from_cmsg(&msg).is_none());
         msg.msg_flags = libc::MSG_CTRUNC;
         assert!(unix::extract_ttl_from_cmsg(&msg).is_none());
+    }
+
+    #[test]
+    fn ipv6_ex_words_to_addr_preserves_network_byte_order() {
+        let raw_octets: [u8; 16] = [
+            0x20, 0x01, 0x0d, 0xb8, 0x85, 0xa3, 0x00, 0x00, 0x00, 0x00, 0x8a, 0x2e, 0x03, 0x70,
+            0x73, 0x34,
+        ];
+        let mut words = [0u16; 8];
+        for (i, chunk) in raw_octets.as_chunks::<2>().0.iter().enumerate() {
+            words[i] = u16::from_ne_bytes(*chunk);
+        }
+        assert_eq!(ipv6_ex_words_to_addr(words), Ipv6Addr::from(raw_octets));
     }
 }

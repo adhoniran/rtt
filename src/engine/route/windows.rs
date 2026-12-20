@@ -255,13 +255,9 @@ fn trace_v6_blocking(
     // SAFETY: `count > 0` guarantees initialized `ICMPV6_ECHO_REPLY_LH` header at start of `reply_buf`.
     let reply =
         unsafe { std::ptr::read_unaligned(reply_buf.as_ptr().cast::<ICMPV6_ECHO_REPLY_LH>()) };
-    let mut bytes = [0u8; 16];
-    for (i, word) in reply.Address.sin6_addr.iter().enumerate() {
-        let raw = word.to_ne_bytes();
-        bytes[i * 2] = raw[0];
-        bytes[i * 2 + 1] = raw[1];
-    }
-    let reply_ip = IpAddr::V6(Ipv6Addr::from(bytes));
+    // Copy `sin6_addr` by value from the packed `IPV6_ADDRESS_EX` field before reading.
+    let sin6_addr = reply.Address.sin6_addr;
+    let reply_ip = IpAddr::V6(crate::engine::icmp::ipv6_ex_words_to_addr(sin6_addr));
     classify_win32_trace_status(reply.Status, reply.RoundTripTime, reply_ip, elapsed_us)
 }
 

@@ -353,18 +353,14 @@ fn ping_ipv6_blocking(
             } else {
                 elapsed_us.max(1)
             };
-            let mut bytes = [0u8; 16];
-            for (i, word) in reply.Address.sin6_addr.iter().enumerate() {
-                let raw = word.to_ne_bytes();
-                bytes[i * 2] = raw[0];
-                bytes[i * 2 + 1] = raw[1];
-            }
+            // Copy `sin6_addr` by value from the packed `IPV6_ADDRESS_EX` field before reading.
+            let sin6_addr = reply.Address.sin6_addr;
             return IcmpOutcome {
                 succeeded: true,
                 status_text: "Succeeded".to_string(),
                 rtt_us: Some(rtt_us),
                 ttl: None,
-                reply_ip: Some(IpAddr::V6(Ipv6Addr::from(bytes))),
+                reply_ip: Some(IpAddr::V6(super::ipv6_ex_words_to_addr(sin6_addr))),
             };
         }
         return IcmpOutcome::failure(format!("ICMPv6 error {}", reply.Status));

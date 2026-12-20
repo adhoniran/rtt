@@ -18,27 +18,31 @@
 use crate::model::BeepMode;
 use std::time::Duration;
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn Beep(dw_freq: u32, dw_duration: u32) -> i32;
+}
+
 pub(super) async fn play_beep(mode: BeepMode) {
     if let Err(err) = tokio::task::spawn_blocking(move || {
-        use windows_sys::Win32::System::Diagnostics::Debug::Beep;
-        // SAFETY: `Beep(freq, duration)` is a stateless Win32 FFI call with plain integer parameters.
+        // SAFETY: `Beep(freq, duration)` is a stateless Win32 `kernel32.dll` FFI call with plain integer parameters.
         unsafe {
             match mode {
                 BeepMode::SystemDefault => {
-                    Beep(800, 180);
+                    let _ = Beep(800, 180);
                 }
                 BeepMode::ShortAlert => {
-                    Beep(1046, 120);
+                    let _ = Beep(1046, 120);
                 }
                 BeepMode::DoubleBeep => {
-                    Beep(880, 110);
+                    let _ = Beep(880, 110);
                     std::thread::sleep(Duration::from_millis(60));
-                    Beep(660, 140);
+                    let _ = Beep(660, 140);
                 }
                 BeepMode::RecoveryChime => {
-                    Beep(523, 90);
-                    Beep(659, 90);
-                    Beep(784, 140);
+                    let _ = Beep(523, 90);
+                    let _ = Beep(659, 90);
+                    let _ = Beep(784, 140);
                 }
             }
         }

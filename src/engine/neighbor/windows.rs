@@ -17,7 +17,7 @@
 
 use super::{NeighborProbeOutcome, format_mac6, send_udp_discard_stimulus};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 pub(super) fn probe_windows_neighbor(
@@ -25,8 +25,50 @@ pub(super) fn probe_windows_neighbor(
     scope_id: Option<u32>,
     _timeout: Duration,
 ) -> NeighborProbeOutcome {
+    match ip {
+        IpAddr::V4(v4) => probe_windows_ipv4_neighbor(ip, v4),
+        IpAddr::V6(v6) => probe_windows_ipv6_neighbor(ip, v6, scope_id),
+    }
+}
+
+fn probe_windows_ipv4_neighbor(ip: IpAddr, v4: Ipv4Addr) -> NeighborProbeOutcome {
+    use windows_sys::Win32::NetworkManagement::IpHelper::SendARP;
+
+    let start = Instant::now();
+    let dest_ip = u32::from_ne_bytes(v4.octets());
+    let mut mac = [0u8; 6];
+    let mut len = 6u32;
+    // SAFETY: `mac` is writable for `len = 6` bytes synchronously inside `SendARP`.
+    let status = unsafe { SendARP(dest_ip, 0, mac.as_mut_ptr().cast(), &raw mut len) };
+    let rtt_us = (start.elapsed().as_micros() as u64).max(1);
+    if status == 0 && len == 6 {
+        NeighborProbeOutcome {
+            ip,
+            mac: format_mac6(&mac),
+            interface_name: None,
+            state_label: "ARP Resolved (SendARP)".to_string(),
+            rtt_us: Some(rtt_us),
+            backend_note: "Windows SendARP active L2 ARP resolution.".to_string(),
+        }
+    } else {
+        NeighborProbeOutcome {
+            ip,
+            mac: None,
+            interface_name: None,
+            state_label: format!("Unresolved (Win32 error {status})"),
+            rtt_us: None,
+            backend_note: "Windows SendARP active L2 ARP resolution.".to_string(),
+        }
+    }
+}
+
+fn probe_windows_ipv6_neighbor(
+    ip: IpAddr,
+    v6: Ipv6Addr,
+    scope_id: Option<u32>,
+) -> NeighborProbeOutcome {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetIpNetEntry2, MIB_IPNET_ROW2, ResolveIpNetEntry2, SendARP,
+        GetIpNetEntry2, MIB_IPNET_ROW2, ResolveIpNetEntry2,
     };
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET6, IN6_ADDR, IN6_ADDR_0, NlnsDelay, NlnsIncomplete, NlnsPermanent, NlnsProbe,
@@ -34,92 +76,60 @@ pub(super) fn probe_windows_neighbor(
     };
 
     let start = Instant::now();
-    match ip {
-        IpAddr::V4(v4) => {
-            let dest_ip = u32::from_ne_bytes(v4.octets());
-            let mut mac = [0u8; 6];
-            let mut len = 6u32;
-            // SAFETY: `mac` is writable for `len = 6` bytes synchronously inside `SendARP`.
-            let status = unsafe { SendARP(dest_ip, 0, mac.as_mut_ptr().cast(), &raw mut len) };
-            let rtt_us = (start.elapsed().as_micros() as u64).max(1);
-            if status == 0 && len == 6 {
-                NeighborProbeOutcome {
-                    ip,
-                    mac: format_mac6(&mac),
-                    interface_name: None,
-                    state_label: "ARP Resolved (SendARP)".to_string(),
-                    rtt_us: Some(rtt_us),
-                    backend_note: "Windows SendARP active L2 ARP resolution.".to_string(),
-                }
-            } else {
-                NeighborProbeOutcome {
-                    ip,
-                    mac: None,
-                    interface_name: None,
-                    state_label: format!("Unresolved (Win32 error {status})"),
-                    rtt_us: None,
-                    backend_note: "Windows SendARP active L2 ARP resolution.".to_string(),
-                }
-            }
-        }
-        IpAddr::V6(v6) => {
-            let mut row = MIB_IPNET_ROW2 {
-                Address: SOCKADDR_INET {
-                    Ipv6: SOCKADDR_IN6 {
-                        sin6_family: AF_INET6,
-                        sin6_addr: IN6_ADDR {
-                            u: IN6_ADDR_0 { Byte: v6.octets() },
-                        },
-                        Anonymous: SOCKADDR_IN6_0 {
-                            sin6_scope_id: if v6.is_unicast_link_local() {
-                                scope_id.unwrap_or(0)
-                            } else {
-                                0
-                            },
-                        },
-                        ..Default::default()
+    let mut row = MIB_IPNET_ROW2 {
+        Address: SOCKADDR_INET {
+            Ipv6: SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                sin6_addr: IN6_ADDR {
+                    u: IN6_ADDR_0 { Byte: v6.octets() },
+                },
+                Anonymous: SOCKADDR_IN6_0 {
+                    sin6_scope_id: if v6.is_unicast_link_local() {
+                        scope_id.unwrap_or(0)
+                    } else {
+                        0
                     },
                 },
                 ..Default::default()
-            };
-            // SAFETY: `row` is stack-allocated and initialized for IPv6 neighbor lookup.
-            let mut rc = unsafe { ResolveIpNetEntry2(&raw mut row, std::ptr::null()) };
-            if rc != 0 {
-                send_udp_discard_stimulus(ip, scope_id);
-                std::thread::sleep(Duration::from_millis(60));
-                // SAFETY: retries kernel NDP table read after link-local UDP stimulus.
-                rc = unsafe { GetIpNetEntry2(&raw mut row) };
-            }
-            let rtt_us = (start.elapsed().as_micros() as u64).max(1);
-            let mac = if rc == 0 && row.PhysicalAddressLength >= 6 {
-                format_mac6(&row.PhysicalAddress[..row.PhysicalAddressLength as usize])
-            } else {
-                None
-            };
-            let state_label = if rc == 0 {
-                match row.State {
-                    s if s == NlnsReachable => "REACHABLE",
-                    s if s == NlnsPermanent => "PERMANENT",
-                    s if s == NlnsStale => "STALE",
-                    s if s == NlnsDelay => "DELAY",
-                    s if s == NlnsProbe => "PROBE",
-                    s if s == NlnsIncomplete => "INCOMPLETE",
-                    _ => "UNREACHABLE",
-                }
-                .to_string()
-            } else {
-                format!("Unresolved (Win32 error {rc})")
-            };
-            NeighborProbeOutcome {
-                ip,
-                mac,
-                interface_name: None,
-                state_label,
-                rtt_us: (rc == 0).then_some(rtt_us),
-                backend_note: "Windows ResolveIpNetEntry2 / GetIpNetEntry2 NDP resolution."
-                    .to_string(),
-            }
+            },
+        },
+        ..Default::default()
+    };
+    // SAFETY: `row` is stack-allocated and initialized for IPv6 neighbor lookup.
+    let mut rc = unsafe { ResolveIpNetEntry2(&raw mut row, std::ptr::null()) };
+    if rc != 0 {
+        send_udp_discard_stimulus(ip, scope_id);
+        std::thread::sleep(Duration::from_millis(60));
+        // SAFETY: retries kernel NDP table read after link-local UDP stimulus.
+        rc = unsafe { GetIpNetEntry2(&raw mut row) };
+    }
+    let rtt_us = (start.elapsed().as_micros() as u64).max(1);
+    let mac = if rc == 0 && row.PhysicalAddressLength >= 6 {
+        format_mac6(&row.PhysicalAddress[..row.PhysicalAddressLength as usize])
+    } else {
+        None
+    };
+    let state_label = if rc == 0 {
+        match row.State {
+            s if s == NlnsReachable => "REACHABLE",
+            s if s == NlnsPermanent => "PERMANENT",
+            s if s == NlnsStale => "STALE",
+            s if s == NlnsDelay => "DELAY",
+            s if s == NlnsProbe => "PROBE",
+            s if s == NlnsIncomplete => "INCOMPLETE",
+            _ => "UNREACHABLE",
         }
+        .to_string()
+    } else {
+        format!("Unresolved (Win32 error {rc})")
+    };
+    NeighborProbeOutcome {
+        ip,
+        mac,
+        interface_name: None,
+        state_label,
+        rtt_us: (rc == 0).then_some(rtt_us),
+        backend_note: "Windows ResolveIpNetEntry2 / GetIpNetEntry2 NDP resolution.".to_string(),
     }
 }
 
