@@ -68,12 +68,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Linux x86_64
+          - label: Linux amd64 (x86_64)
             os: ubuntu-latest
-          - label: Windows x86_64
+            target: x86_64-unknown-linux-gnu
+          - label: Linux arm64 (aarch64)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - label: Windows amd64 (x86_64)
             os: windows-latest
-          - label: macOS arm64
+            target: x86_64-pc-windows-msvc
+          - label: Windows arm64 (aarch64)
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - label: macOS amd64 (x86_64 Intel)
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - label: macOS arm64 (Apple Silicon)
             os: macos-latest
+            target: aarch64-apple-darwin
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -100,10 +112,10 @@ jobs:
       - name: Cache Cargo registry and artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-verify-${{ runner.os }}
+          key: release-verify-${{ matrix.target }}
 
       - name: Check formatting and documentation
-        if: runner.os == 'Linux'
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
@@ -128,15 +140,23 @@ jobs:
             os: ubuntu-latest
             bin: rtt
             ext: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            bin: rtt
+            ext: tar.gz
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             bin: rtt.exe
             ext: zip
-          - target: aarch64-apple-darwin
-            os: macos-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+            bin: rtt.exe
+            ext: zip
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
             bin: rtt
             ext: tar.gz
-          - target: x86_64-apple-darwin
+          - target: aarch64-apple-darwin
             os: macos-latest
             bin: rtt
             ext: tar.gz
