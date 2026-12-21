@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 pub(crate) fn reverse_dns_blocking(ip: IpAddr) -> Option<String> {
-    let mut host_buf = [0 as libc::c_char; 256];
+    let mut host_buf = [0u8; 256];
     // SAFETY: `sa` has exact `sockaddr_in`/`sockaddr_in6` layout matching `socklen_t`; `host_buf` is writable for `len` bytes.
     let rc = unsafe {
         match ip {
@@ -44,7 +44,7 @@ pub(crate) fn reverse_dns_blocking(ip: IpAddr) -> Option<String> {
                 libc::getnameinfo(
                     (&raw const sa).cast::<libc::sockaddr>(),
                     std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                    host_buf.as_mut_ptr(),
+                    host_buf.as_mut_ptr().cast::<libc::c_char>(),
                     host_buf.len() as libc::socklen_t,
                     std::ptr::null_mut(),
                     0,
@@ -72,7 +72,7 @@ pub(crate) fn reverse_dns_blocking(ip: IpAddr) -> Option<String> {
                 libc::getnameinfo(
                     (&raw const sa).cast::<libc::sockaddr>(),
                     std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                    host_buf.as_mut_ptr(),
+                    host_buf.as_mut_ptr().cast::<libc::c_char>(),
                     host_buf.len() as libc::socklen_t,
                     std::ptr::null_mut(),
                     0,
@@ -81,13 +81,12 @@ pub(crate) fn reverse_dns_blocking(ip: IpAddr) -> Option<String> {
             }
         }
     };
-    if rc == 0 {
-        let bytes: [u8; 256] = host_buf.map(|c| c as u8);
-        if let Ok(cstr) = std::ffi::CStr::from_bytes_until_nul(&bytes) {
-            let s = cstr.to_string_lossy().into_owned();
-            if !s.is_empty() {
-                return Some(s);
-            }
+    if rc == 0
+        && let Ok(cstr) = std::ffi::CStr::from_bytes_until_nul(&host_buf)
+    {
+        let s = cstr.to_string_lossy().into_owned();
+        if !s.is_empty() {
+            return Some(s);
         }
     }
     None
