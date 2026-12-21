@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GUI build dependencies
         run: |
@@ -105,7 +105,7 @@ jobs:
             artifact: rtt-macos-arm64
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
@@ -142,7 +142,7 @@ jobs:
         run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Upload native release binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: target/${{ matrix.target }}/release/${{ matrix.bin }}
